@@ -19,7 +19,7 @@ Run every command from the `kazi/` directory unless stated. Never run a deploy w
 6. Set the secrets in Secret Manager (section "Secrets" below) before the first functions deploy.
 
 7. Install: `cd functions && npm ci && cd ..`.
-8. The Flutter app and the admin dashboard are hard-wired to `kazi-e81ea` (see "Hard-coded project/region" below). A staging app build needs `flutterfire configure --project kazi-staging` into a separate options file; that is not set up yet.
+8. Pointing the app and dashboard at staging: see "Staging builds" below.
 
 ## Secrets (Secret Manager)
 
@@ -158,6 +158,51 @@ gcloud firestore export gs://<staging-backup-bucket>/$(date +%Y%m%d) --project k
 - **Authentication:** Email/Password and Phone providers enabled; no `e2e-*@test.local` users left after a run.
 - **Firestore → Data:** no documents titled `TEST – E2E check…` left after a run.
 
+## Staging builds (Flutter app and dashboard)
+
+Defaults are unchanged: with no extra flags the app still uses `android/app/google-services.json` (production) and the dashboard still uses its existing values.
+
+### Files and values to create in the kazi-staging console
+
+| What | Where to get it | Where it goes (never commit real values) |
+|---|---|---|
+| Android app, package `com.kazi.app`, with your debug SHA-1/SHA-256 | Project settings → Your apps → Add app → Android | download `google-services.json`; keep it outside the repo (e.g. `~/keys/kazi-staging-google-services.json`) |
+| API key, app id and sender id of that Android app | same page | `lib/firebase_options_staging.dart` (replace the `REPLACE_…` placeholders; or run `flutterfire configure --project kazi-staging`) |
+| Web app | Project settings → Your apps → Add app → Web | `admin-dashboard/.env.staging` (copy `.env.staging.example`) |
+| iOS app (only if iOS is added later) | Add app → iOS | `GoogleService-Info.plist` + iOS options in `lib/firebase_options_staging.dart` |
+| Authentication providers, Firestore database (production mode; deploy the rules), Cloud Messaging | console | n/a |
+| An admin user with custom claim `admin: true` | Admin SDK (`auth.setCustomUserClaims`) | n/a |
+
+### Flutter (Android)
+
+```bash
+flutter run --dart-define=KAZI_FIREBASE_ENV=staging            # add --dart-define=KAZI_USE_FIREBASE_EMULATORS=true for the emulator
+```
+
+- `KAZI_FIREBASE_ENV=staging` passes `lib/firebase_options_staging.dart` to `Firebase.initializeApp`. Placeholders left in place make the app stop at startup with a clear error rather than falling back to another project.
+- The debug banner shows the project the app is actually connected to (`REAL BACKEND · kazi-staging`, red).
+- On Android the google-services plugin initialises the default Firebase app from `android/app/google-services.json` before Dart runs. Explicit options that differ from that file make `Firebase.initializeApp` fail with `duplicate-app` (the app cannot silently use production). For a staging run, temporarily place the staging file there:
+
+  ```bash
+  cp android/app/google-services.json /tmp/kazi-google-services.backup      # your current file, whatever it holds
+  cp ~/keys/kazi-staging-google-services.json android/app/google-services.json
+  flutter run --dart-define=KAZI_FIREBASE_ENV=staging
+  cp /tmp/kazi-google-services.backup android/app/google-services.json      # restore; do not use `git checkout` (it would drop local edits)
+  ```
+
+  A proper fix is a Gradle product flavor with `android/app/src/staging/google-services.json`; it was not added because it changes how every existing build is invoked.
+- Not run here: building or launching the Android app against staging.
+
+### Admin dashboard
+
+```bash
+cd admin-dashboard
+cp .env.staging.example .env.staging     # fill in the web app values
+npm run dev:staging                       # or: npm run build:staging
+```
+
+With `NEXT_PUBLIC_KAZI_ENV=staging` every Firebase value must come from the env and the project id must be `kazi-staging`; a missing value fails the build instead of using the production defaults in `lib/firebase.ts`. `npm run dev` and `npm run build` behave as before. The dashboard has no on-screen project banner.
+
 ## Deploy inventory
 
 ### Cloud Functions (region `europe-west1`, `functions/index.js`)
@@ -208,7 +253,7 @@ The first three rows and the last row of non-secret values come from `functions/
 ### Hard-coded project and region
 
 - Region `europe-west1`: `functions/index.js:14` (`REGION`); Flutter `lib/main.dart:74` and the services `dispute_service`, `otp_service`, `admin_service`, `checkin_service`, `boost_service`, `job_exit_service`, `payment_service`; `admin-dashboard/lib/firebase.ts:18`; `functions/e2e/e2e.mjs` URLs.
-- Project `kazi-e81ea`: `.firebaserc` default; `lib/firebase_options.dart`; `android/app/google-services.json`; `admin-dashboard/lib/firebase.ts` fallbacks (lines 8–10, overridable with `NEXT_PUBLIC_FIREBASE_*`); `scripts/run_emulators.sh`.
+- Project `kazi-e81ea`: `.firebaserc` default; `lib/firebase_options.dart`; `android/app/google-services.json`; `admin-dashboard/lib/firebase.ts` fallbacks (overridable with `NEXT_PUBLIC_FIREBASE_*`; replaced entirely when `NEXT_PUBLIC_KAZI_ENV=staging`); `scripts/run_emulators.sh`. Staging counterparts: `lib/firebase_options_staging.dart` (placeholders) and `admin-dashboard/.env.staging.example`.
 - Emulator ports `9099`, `8181`, `5002` in `lib/main.dart`, `firebase.json` and `e2e.mjs`.
 - Fee percentages: `functions/feeConfig.js`, `firestore.rules`, `lib/constants/app_constants.dart` (kept in sync by `test/fee_parity_test.dart`).
 
