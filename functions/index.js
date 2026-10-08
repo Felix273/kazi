@@ -1535,6 +1535,43 @@ exports.triggerRatingPrompt = functions
     return null;
   });
 
+exports.onJobCancelled = functions
+  .region(REGION)
+  .firestore.document('jobs/{jobId}')
+  .onUpdate(async (change, context) => {
+    const before = change.before.data();
+    const after = change.after.data();
+    if (before.status === 'cancelled' || after.status !== 'cancelled') return null;
+
+    const jobId = context.params.jobId;
+    const snapshot = await db
+      .collection('applications')
+      .where('jobId', '==', jobId)
+      .where('status', 'in', ['pending', 'payment_pending'])
+      .get();
+    if (snapshot.empty) return null;
+
+    const batch = db.batch();
+    for (const document of snapshot.docs) {
+      batch.update(document.ref, {
+        status: 'declined',
+        declinedAt: FieldValue.serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    await Promise.all(
+      snapshot.docs.map((document) =>
+        sendNotificationToUser(
+          document.data().workerId,
+          'Job cancelled',
+          `${after.title || 'The job'} was cancelled by the employer.`,
+          { type: 'job_cancelled', jobId },
+        ),
+      ),
+    );
+    return null;
+  });
+
 exports.fileDispute = callable.onCall(async (data, context) => {
   const reporterId = requireAuth(context);
   const {
