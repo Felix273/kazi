@@ -226,9 +226,12 @@ async function assertStagingMockPayments() {
 
 // ---- callback helpers (M-Pesa callback authentication) ----
 const CB_SECRET = process.env.E2E_CALLBACK_SECRET || (STAGING ? null : 'e2e-local-secret');
-async function postCallback(fnName, body, token) {
-  const url = `${FN(fnName)}${token ? `?token=${encodeURIComponent(token)}` : ''}`;
-  const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+const { callbackToken } = require('../mpesaSecurity.js');
+const stkAuth = (ref) => ({ ref, token: callbackToken(CB_SECRET, 'stk', ref) });
+const b2cAuth = (ref) => ({ ref, token: callbackToken(CB_SECRET, 'b2c', ref) });
+async function postCallback(fnName, body, auth) {
+  const query = auth ? `?${new URLSearchParams(auth)}` : '';
+  const r = await fetch(`${FN(fnName)}${query}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   return { status: r.status, text: await r.text() };
 }
 const stkBody = (checkoutId, merchantId, code, amount, receipt = 'RCPT123') => ({
@@ -642,7 +645,7 @@ async function apply(w, jobId, jobTitle, employerId, applicantCountBefore) {
   if (!CB_SECRET) {
     console.log('skipping callback checks: set E2E_CALLBACK_SECRET to the staging callback secret to run them');
   } else {
-    const probe = await postCallback('mpesaCallback', {}, CB_SECRET);
+    const probe = await postCallback('mpesaCallback', {}, stkAuth('tx_probe'));
     if (probe.status === 403) throw new Error('mpesaCallback rejected the e2e secret: start the functions with MPESA_CALLBACK_SECRET equal to E2E_CALLBACK_SECRET (default e2e-local-secret).');
 
     const seedHire = async (id, amount = 1100) => {
@@ -659,45 +662,57 @@ async function apply(w, jobId, jobTitle, employerId, applicantCountBefore) {
     await seedHire('cbjob1');
     const forged = await postCallback('mpesaCallback', stkBody('ws_CO_cbjob1', 'mr_cbjob1', 0, 1100));
     check(CBK, 'STK callback with no secret -> 403', forged.status === 403, `status ${forged.status}`);
-    const wrong = await postCallback('mpesaCallback', stkBody('ws_CO_cbjob1', 'mr_cbjob1', 0, 1100), 'wrong-secret');
+    const wrong = await postCallback('mpesaCallback', stkBody('ws_CO_cbjob1', 'mr_cbjob1', 0, 1100), { ref: 'tx_cbjob1', token: 'wrong-token' });
     check(CBK, 'STK callback with wrong secret -> 403', wrong.status === 403, `status ${wrong.status}`);
     check(CBK, 'forged callbacks changed nothing', stillPending(await hireState('cbjob1')));
+    await seedHire('cbjob2b');
+    const otherToken = await postCallback('mpesaCallback', stkBody('ws_CO_cbjob1', 'mr_cbjob1', 0, 1100), { ref: 'tx_cbjob1', token: callbackToken(CB_SECRET, 'stk', 'tx_cbjob2b') });
+    check(CBK, "another request's token -> 403", otherToken.status === 403, `status ${otherToken.status}`);
+    const crossBody = await postCallback('mpesaCallback', stkBody('ws_CO_cbjob2b', 'mr_cbjob2b', 0, 1100), stkAuth('tx_cbjob1'));
+    check(CBK, "valid token for A but B's CheckoutRequestID in the body -> 404", crossBody.status === 404 && stillPending(await hireState('cbjob1')) && stillPending(await hireState('cbjob2b')), `status ${crossBody.status}`);
+    const legacy = await fetch(`${FN('mpesaCallback')}?token=${encodeURIComponent(CB_SECRET)}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(stkBody('ws_CO_cbjob1', 'mr_cbjob1', 0, 1100)) });
+    check(CBK, 'the shared secret in the URL no longer authenticates', legacy.status === 403, `status ${legacy.status}`);
+    const wrongKind = await postCallback('mpesaB2CResult', b2cBody({ ConversationID: 'x' }), stkAuth('tx_cbjob1'));
+    check(CBK, 'an STK token is not valid on a B2C endpoint', wrongKind.status === 403, `status ${wrongKind.status}`);
+    const missingRef = await postCallback('mpesaCallback', stkBody('ws_CO_ghost', 'mr_ghost', 0, 1100), stkAuth('tx_ghost'));
+    check(CBK, 'a correctly signed ref with no record -> 404', missingRef.status === 404, `status ${missingRef.status}`);
+    check(CBK, 'rejected callbacks left every hire untouched', stillPending(await hireState('cbjob1')) && stillPending(await hireState('cbjob2b')));
 
     // unknown ids
-    const unknown = await postCallback('mpesaCallback', stkBody('ws_CO_nope', 'mr_nope', 0, 1100), CB_SECRET);
+    const unknown = await postCallback('mpesaCallback', stkBody('ws_CO_nope', 'mr_nope', 0, 1100), stkAuth('tx_cbjob1'));
     check(CBK, 'unknown CheckoutRequestID -> 404', unknown.status === 404, `status ${unknown.status}`);
-    const wrongMerchant = await postCallback('mpesaCallback', stkBody('ws_CO_cbjob1', 'mr_other', 0, 1100), CB_SECRET);
+    const wrongMerchant = await postCallback('mpesaCallback', stkBody('ws_CO_cbjob1', 'mr_other', 0, 1100), stkAuth('tx_cbjob1'));
     check(CBK, 'known CheckoutRequestID with a different MerchantRequestID -> 404', wrongMerchant.status === 404, `status ${wrongMerchant.status}`);
     check(CBK, 'unknown ids changed nothing', stillPending(await hireState('cbjob1')));
 
     // amount mismatch
-    const underpay = await postCallback('mpesaCallback', stkBody('ws_CO_cbjob1', 'mr_cbjob1', 0, 1, 'RCPT-LOW'), CB_SECRET);
+    const underpay = await postCallback('mpesaCallback', stkBody('ws_CO_cbjob1', 'mr_cbjob1', 0, 1, 'RCPT-LOW'), stkAuth('tx_cbjob1'));
     const st1 = await hireState('cbjob1');
     check(CBK, 'amount mismatch is accepted into a flagged state', underpay.status === 200 && st1.tx.status === 'flagged' && st1.tx.paidAmountKES === 1, JSON.stringify([underpay.status, st1.tx.status, st1.tx.paidAmountKES]));
     check(CBK, 'amount mismatch does not hire or touch escrow', st1.job.status === 'payment_pending' && st1.job.paymentStatus === 'pending' && st1.app.status === 'payment_pending');
     check(CBK, 'amount mismatch raises an admin alert', (await list('adminAlerts')).some((a) => a.type === 'payment_flagged' && a.jobId === 'cbjob1'));
-    await postCallback('mpesaCallback', stkBody('ws_CO_cbjob1', 'mr_cbjob1', 0, 1100, 'RCPT-LATE'), CB_SECRET);
+    await postCallback('mpesaCallback', stkBody('ws_CO_cbjob1', 'mr_cbjob1', 0, 1100, 'RCPT-LATE'), stkAuth('tx_cbjob1'));
     check(CBK, 'a later correct callback cannot un-flag the payment', (await hireState('cbjob1')).tx.status === 'flagged' && (await read('jobs/cbjob1')).status === 'payment_pending');
 
     // valid + replay
     await seedHire('cbjob2');
-    const valid = await postCallback('mpesaCallback', stkBody('ws_CO_cbjob2', 'mr_cbjob2', 0, 1100, 'RCPT-OK'), CB_SECRET);
+    const valid = await postCallback('mpesaCallback', stkBody('ws_CO_cbjob2', 'mr_cbjob2', 0, 1100, 'RCPT-OK'), stkAuth('tx_cbjob2'));
     const st2 = await hireState('cbjob2');
     check(CBK, 'valid callback hires and escrows (mock mode)', valid.status === 200 && st2.job.status === 'hired' && st2.job.paymentStatus === 'escrowed' && st2.job.hiredWorkerId === W.uid && st2.tx.status === 'escrowed' && st2.tx.mpesaReceiptNumber === 'RCPT-OK' && st2.app.status === 'accepted', JSON.stringify([valid.status, st2.job.status, st2.tx.status]));
     const hireNotes = async () => (await list('notifications')).filter((n) => n.userId === W.uid && n.data?.type === 'KAZI_HIRED' && n.data?.jobId === 'cbjob2').length;
     const before = await hireNotes();
-    const replay = await postCallback('mpesaCallback', stkBody('ws_CO_cbjob2', 'mr_cbjob2', 0, 1100, 'RCPT-OK'), CB_SECRET);
+    const replay = await postCallback('mpesaCallback', stkBody('ws_CO_cbjob2', 'mr_cbjob2', 0, 1100, 'RCPT-OK'), stkAuth('tx_cbjob2'));
     check(CBK, 'replayed success callback is an idempotent no-op', replay.status === 200 && (await hireNotes()) === before && before === 1 && (await read('transactions/tx_cbjob2')).mpesaReceiptNumber === 'RCPT-OK');
-    const replayFail = await postCallback('mpesaCallback', stkBody('ws_CO_cbjob2', 'mr_cbjob2', 1032, 0), CB_SECRET);
+    const replayFail = await postCallback('mpesaCallback', stkBody('ws_CO_cbjob2', 'mr_cbjob2', 1032, 0), stkAuth('tx_cbjob2'));
     const st2b = await hireState('cbjob2');
     check(CBK, 'a failure callback replayed after success cannot undo the hire', replayFail.status === 200 && st2b.job.status === 'hired' && st2b.tx.status === 'escrowed' && st2b.app.status === 'accepted');
 
     // failure then replay
     await seedHire('cbjob3');
-    await postCallback('mpesaCallback', stkBody('ws_CO_cbjob3', 'mr_cbjob3', 1032, 0), CB_SECRET);
+    await postCallback('mpesaCallback', stkBody('ws_CO_cbjob3', 'mr_cbjob3', 1032, 0), stkAuth('tx_cbjob3'));
     const st3 = await hireState('cbjob3');
     check(CBK, 'cancelled prompt reopens the job and fails the payment', st3.job.status === 'open' && st3.job.paymentStatus === 'failed' && st3.tx.status === 'failed' && st3.app.status === 'pending', JSON.stringify([st3.job.status, st3.tx.status]));
-    await postCallback('mpesaCallback', stkBody('ws_CO_cbjob3', 'mr_cbjob3', 0, 1100), CB_SECRET);
+    await postCallback('mpesaCallback', stkBody('ws_CO_cbjob3', 'mr_cbjob3', 0, 1100), stkAuth('tx_cbjob3'));
     check(CBK, 'a success callback after a failed payment is ignored', (await hireState('cbjob3')).job.status === 'open');
 
     // B2C
@@ -710,29 +725,33 @@ async function apply(w, jobId, jobTitle, employerId, applicantCountBefore) {
     const wallet = async () => { const w = await read(`wallets/${E.uid}`); return [w.balanceKES, w.pendingWithdrawal, w.totalWithdrawnKES]; };
     await seedPayout('payout1', { conversationId: 'AG_payout1', originatorConversationId: 'orig-payout1' });
     const noTok = await postCallback('mpesaB2CResult', b2cBody({ ConversationID: 'AG_payout1', OriginatorConversationID: 'orig-payout1' }));
-    const badTok = await postCallback('mpesaB2CResult', b2cBody({ ConversationID: 'AG_payout1', OriginatorConversationID: 'orig-payout1' }), 'nope');
+    const badTok = await postCallback('mpesaB2CResult', b2cBody({ ConversationID: 'AG_payout1', OriginatorConversationID: 'orig-payout1' }), { ref: 'payout1', token: 'nope' });
     check(CBK, 'B2C result with no/wrong secret -> 403', noTok.status === 403 && badTok.status === 403, `${noTok.status}/${badTok.status}`);
     const noTokTimeout = await postCallback('mpesaB2CTimeout', b2cBody({ ConversationID: 'AG_payout1' }, 1));
     check(CBK, 'B2C timeout with no secret -> 403', noTokTimeout.status === 403, `status ${noTokTimeout.status}`);
+    await seedPayout('payout1b', { conversationId: 'AG_payout1b', originatorConversationId: 'orig-payout1b' }, 700, 500);
+    const wrongPayoutToken = await postCallback('mpesaB2CResult', b2cBody({ ConversationID: 'AG_payout1', OriginatorConversationID: 'orig-payout1' }), b2cAuth('payout1b'));
+    check(CBK, "B2C: another payout's token with this payout's ids -> 404, nothing changes", wrongPayoutToken.status === 404 && (await read('transactions/payout1')).status === 'processing');
+    await seedPayout('payout1', { conversationId: 'AG_payout1', originatorConversationId: 'orig-payout1' });
     check(CBK, 'forged B2C callbacks changed nothing', JSON.stringify(await wallet()) === '[600,500,0]' && (await read('transactions/payout1')).status === 'processing', JSON.stringify(await wallet()));
-    const unknownB2c = await postCallback('mpesaB2CResult', b2cBody({ ConversationID: 'AG_nope', OriginatorConversationID: 'orig-nope' }), CB_SECRET);
+    const unknownB2c = await postCallback('mpesaB2CResult', b2cBody({ ConversationID: 'AG_nope', OriginatorConversationID: 'orig-nope' }), b2cAuth('payout1'));
     check(CBK, 'unknown B2C conversation -> 404', unknownB2c.status === 404, `status ${unknownB2c.status}`);
-    const okB2c = await postCallback('mpesaB2CResult', b2cBody({ ConversationID: 'AG_payout1', OriginatorConversationID: 'orig-payout1' }), CB_SECRET);
+    const okB2c = await postCallback('mpesaB2CResult', b2cBody({ ConversationID: 'AG_payout1', OriginatorConversationID: 'orig-payout1' }), b2cAuth('payout1'));
     check(CBK, 'valid B2C result completes the withdrawal', okB2c.status === 200 && (await read('transactions/payout1')).status === 'completed' && JSON.stringify(await wallet()) === '[600,0,500]', JSON.stringify(await wallet()));
-    await postCallback('mpesaB2CResult', b2cBody({ ConversationID: 'AG_payout1', OriginatorConversationID: 'orig-payout1' }), CB_SECRET);
+    await postCallback('mpesaB2CResult', b2cBody({ ConversationID: 'AG_payout1', OriginatorConversationID: 'orig-payout1' }), b2cAuth('payout1'));
     check(CBK, 'replayed B2C result changes nothing', JSON.stringify(await wallet()) === '[600,0,500]');
-    await postCallback('mpesaB2CTimeout', b2cBody({ ConversationID: 'AG_payout1' }, 1), CB_SECRET);
+    await postCallback('mpesaB2CTimeout', b2cBody({ ConversationID: 'AG_payout1' }, 1), b2cAuth('payout1'));
     check(CBK, 'a timeout after completion does not refund the wallet', JSON.stringify(await wallet()) === '[600,0,500]' && (await read('transactions/payout1')).status === 'completed');
 
     await seedPayout('payout2', { conversationId: 'AG_payout2', originatorConversationId: 'orig-payout2' });
-    await postCallback('mpesaB2CResult', { Result: { ResultCode: 0, ResultDesc: 'ok', OriginatorConversationID: 'orig-payout2' } }, CB_SECRET);
+    await postCallback('mpesaB2CResult', { Result: { ResultCode: 0, ResultDesc: 'ok', OriginatorConversationID: 'orig-payout2' } }, b2cAuth('payout2'));
     check(CBK, 'B2C result is matched by OriginatorConversationID alone', (await read('transactions/payout2')).status === 'completed');
 
     await seedPayout('payout3', { conversationId: 'AG_payout3', originatorConversationId: 'orig-payout3' });
-    await postCallback('mpesaB2CTimeout', b2cBody({ ConversationID: 'AG_payout3' }, 1), CB_SECRET);
+    await postCallback('mpesaB2CTimeout', b2cBody({ ConversationID: 'AG_payout3' }, 1), b2cAuth('payout3'));
     check(CBK, 'B2C timeout fails the payout and restores the balance', (await read('transactions/payout3')).status === 'failed' && JSON.stringify(await wallet()) === '[1100,0,0]', JSON.stringify(await wallet()));
-    await postCallback('mpesaB2CTimeout', b2cBody({ ConversationID: 'AG_payout3' }, 1), CB_SECRET);
-    await postCallback('mpesaB2CResult', b2cBody({ ConversationID: 'AG_payout3' }, 0), CB_SECRET);
+    await postCallback('mpesaB2CTimeout', b2cBody({ ConversationID: 'AG_payout3' }, 1), b2cAuth('payout3'));
+    await postCallback('mpesaB2CResult', b2cBody({ ConversationID: 'AG_payout3' }, 0), b2cAuth('payout3'));
     check(CBK, 'replayed timeout or late result cannot refund twice or complete', JSON.stringify(await wallet()) === '[1100,0,0]' && (await read('transactions/payout3')).status === 'failed', JSON.stringify(await wallet()));
   }
 

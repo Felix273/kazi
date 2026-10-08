@@ -41,15 +41,15 @@ for name in MPESA_CONSUMER_KEY MPESA_CONSUMER_SECRET MPESA_PASSKEY \
   firebase functions:secrets:set "$name" --project kazi-staging
 done
 
-# Unguessable callback token, generated and stored without ever being displayed:
+# Unguessable key for the per-request callback tokens, generated and stored without ever being displayed:
 openssl rand -hex 32 | firebase functions:secrets:set MPESA_CALLBACK_SECRET --project kazi-staging --data-file -
 ```
 
 Notes:
 - Do not also define these names in `functions/.env.kazi-staging`; the template leaves them out.
 - Deploying grants each function's service account access to the secrets it is bound to (the CLI asks for confirmation on first use). The `--data-file -` stdin form and the access grant are from the Firebase CLI documentation and have not been run here.
-- Rotate with `firebase functions:secrets:set <NAME>` again, then redeploy the functions that use it. After rotating `MPESA_CALLBACK_SECRET`, in-flight STK/B2C requests still carry the old token and their callbacks will be rejected (403).
-- The callback token travels in the URL query string, so it can appear in Google Cloud request logs. Restrict log access, and rotate it if logs are shared.
+- Rotate with `firebase functions:secrets:set <NAME>` again, then redeploy the functions that use it. After rotating `MPESA_CALLBACK_SECRET`, in-flight STK/B2C requests carry tokens made with the old key and their callbacks will be rejected (403).
+- Callback URLs carry `ref` (our record id) and `token` (HMAC-SHA256 of the request kind and ref, keyed with `MPESA_CALLBACK_SECRET`), not the secret itself. A token authenticates one payment or payout only. Our code never logs URLs, tokens or raw error objects (`safeError()`), but Google's own request logs may record the query string, so restrict log access.
 - Emulator: put `NAME=value` lines in `functions/.secret.local` (git-ignored) or export the variables before starting the emulators. The e2e suite needs `MPESA_CALLBACK_SECRET=e2e-local-secret` (see section 3).
 
 ## 1. Deploy rules, indexes and functions
@@ -271,8 +271,8 @@ firebase deploy --only functions --project kazi-staging
 
 ## A. Callback URLs
 
-1. Set `MPESA_CALLBACK_URL` in the env file to `https://europe-west1-kazi-staging.cloudfunctions.net/mpesaCallback` (no token). The function appends `?token=<MPESA_CALLBACK_SECRET>` itself on every request, so Daraja posts to the tokenised URL. (Daraja assumption: the per-request `CallBackURL` is honoured and its query string is preserved. If the sandbox only uses a URL registered in the portal, register the tokenised URL there instead.)
-2. For B2C set `MPESA_B2C_RESULT_URL` and `MPESA_B2C_TIMEOUT_URL` the same way (`…/mpesaB2CResult`, `…/mpesaB2CTimeout`, no token).
+1. Set `MPESA_CALLBACK_URL` in the env file to `https://europe-west1-kazi-staging.cloudfunctions.net/mpesaCallback` (no query). For every STK push the function creates the `transactions` record first and appends `?ref=<transaction id>&token=<HMAC>` to the URL it sends Daraja. (Daraja assumption: the per-request `CallBackURL` is honoured with its query string intact. The Daraja `CheckoutRequestID` cannot be signed because it does not exist until Daraja answers, so the MAC covers our own record id and the callback must also carry the `CheckoutRequestID` stored on that record.)
+2. For B2C set `MPESA_B2C_RESULT_URL` and `MPESA_B2C_TIMEOUT_URL` the same way (`…/mpesaB2CResult`, `…/mpesaB2CTimeout`, no query); `ref` is the payout record id.
 3. Check the guard without revealing the token:
    - `curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'content-type: application/json' -d '{}' https://europe-west1-kazi-staging.cloudfunctions.net/mpesaCallback` must print `403`.
    - A `404` or a Google error page means the function is not deployed or not public.
@@ -316,7 +316,7 @@ For each step, open Firestore → Data in kazi-staging.
    - `transactions/platform_fee_{jobId}`: `type: platform_fee`, `amount` 150, `userId: platform`.
    - `users/{workerUid}.totalJobsCompleted` +1; application `completed`.
    - Both parties have notifications (`job_completed`, `KAZI_PAYMENT`) and rating prompts.
-7. **Forged and mismatched callbacks.** Post the same callback body without `?token=` (expect 403, nothing changes), with an unknown `CheckoutRequestID` (expect 404), and with `Amount` different from the job's `escrowAmountKES` (expect the transaction `flagged`, `paidAmountKES` and `expectedAmountKES` set, an `adminAlerts` row, and the job still `payment_pending`).
+7. **Forged and mismatched callbacks.** Post the same callback body without `ref`/`token` (expect 403, nothing changes), with another request's token (403), or with a valid token but a different `CheckoutRequestID` in the body (404), with an unknown `CheckoutRequestID` (expect 404), and with `Amount` different from the job's `escrowAmountKES` (expect the transaction `flagged`, `paidAmountKES` and `expectedAmountKES` set, an `adminAlerts` row, and the job still `payment_pending`).
 8. **Repeat check-out and manual release.** Both must fail; wallet and ledger rows stay unchanged.
 
 ## D. Refund, then an employer B2C withdrawal
@@ -349,7 +349,7 @@ None of these has been verified against Daraja. Confirm each in the sandbox befo
 1. STK callbacks arrive as `Body.stkCallback` with `CheckoutRequestID`, `MerchantRequestID`, `ResultCode`, `ResultDesc` and, on success, `CallbackMetadata.Item` entries named `Amount` and `MpesaReceiptNumber`.
 2. The `Amount` in a successful callback is the amount we asked for, as a number comparable with `escrowAmountKES`. A success callback without `Amount` is flagged.
 3. B2C results arrive as `Result` with `ResultCode`, `ConversationID` and `OriginatorConversationID`; the timeout callback has the same shape (a missing `ResultCode` counts as failure).
-4. Daraja posts to the per-request callback URLs with the query string intact and sends no signature or auth header, so the URL token is the only authentication.
+4. Daraja posts to the per-request callback URLs with the query string intact and sends no signature or auth header, so the per-request token is the only authentication.
 5. Daraja does not need a non-200 response to stop retrying; unknown and replayed callbacks are answered 404 and 200 respectively.
 6. The B2C `ConversationID` is stored after the B2C request returns. A result that arrives before that write is rejected as unknown (404) and the payout stays `processing`; there is no reconciliation job for stuck payouts yet.
 7. The STK status-query endpoint (`/mpesa/stkpushquery/v1/query`) is a TODO in `functions/mpesaSecurity.js`; the flag `MPESA_VERIFY_WITH_DARAJA` fails closed for real payments until it is implemented.

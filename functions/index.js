@@ -8,8 +8,10 @@ const { FieldValue, Timestamp, GeoPoint } = require('firebase-admin/firestore');
 const { defineSecret } = require('firebase-functions/params');
 const { computeFees } = require('./feeConfig');
 const {
-  secretsEqual,
-  withCallbackToken,
+  verifyCallbackToken,
+  buildCallbackUrl,
+  safeError,
+  redactSecrets,
   extractStkResult,
   extractB2cResult,
   confirmWithDaraja,
@@ -98,7 +100,8 @@ function isMockPayments() {
   return String(process.env.MPESA_MOCK || '').toLowerCase() === 'true';
 }
 
-function secureCallbackUrl(url) {
+// kind is 'stk' or 'b2c'; ref is the id of the record we created before calling Daraja.
+function secureCallbackUrl(url, kind, ref) {
   const secret = MPESA_CALLBACK_SECRET.value();
   if (!secret) {
     throw new functions.https.HttpsError(
@@ -106,21 +109,22 @@ function secureCallbackUrl(url) {
       'M-Pesa callback secret is not configured.',
     );
   }
-  return withCallbackToken(url, secret);
+  return buildCallbackUrl(url, secret, kind, ref);
 }
 
-// Returns false (and has already answered) when the request is not an authentic callback.
-function authenticateCallback(req, res) {
+// Returns the authenticated record id, or null after answering 405/403 (no side effects).
+function authenticateCallback(req, res, kind) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'method not allowed' });
-    return false;
+    return null;
   }
+  const ref = typeof req.query.ref === 'string' ? req.query.ref : '';
   const token = typeof req.query.token === 'string' ? req.query.token : '';
-  if (!secretsEqual(token, MPESA_CALLBACK_SECRET.value())) {
+  if (!verifyCallbackToken(token, MPESA_CALLBACK_SECRET.value(), kind, ref)) {
     res.status(403).json({ error: 'forbidden' });
-    return false;
+    return null;
   }
-  return true;
+  return ref;
 }
 
 function requireMpesaConfig(keys, label = 'M-Pesa') {
@@ -195,7 +199,7 @@ async function sendNotificationToUser(userId, title, body, data = {}) {
       android: { priority: 'high' },
     });
   } catch (error) {
-    functions.logger.warn('FCM send failed', { userId, error: error.message });
+    functions.logger.warn('FCM send failed', { userId, error: safeError(error) });
   }
 }
 
@@ -473,7 +477,7 @@ exports.initiateSTKPush = withDarajaSecrets.https.onCall(async (data, context) =
         PartyA: phone,
         PartyB: process.env.MPESA_SHORTCODE,
         PhoneNumber: phone,
-        CallBackURL: secureCallbackUrl(process.env.MPESA_CALLBACK_URL),
+        CallBackURL: secureCallbackUrl(process.env.MPESA_CALLBACK_URL, 'stk', paymentRef.id),
         AccountReference: `KAZI-${jobId.substring(0, 12)}`,
         TransactionDesc: 'Kazi job escrow',
       },
@@ -498,15 +502,15 @@ exports.initiateSTKPush = withDarajaSecrets.https.onCall(async (data, context) =
       checkoutRequestId: response.data.CheckoutRequestID,
     };
   } catch (error) {
-    functions.logger.error('STK push failed', error.response?.data || error);
+    functions.logger.error('STK push failed', safeError(error));
     await revertFailedHiring(
       { id: paymentRef.id, jobId, applicationId },
-      error.response?.data?.errorMessage || error.message,
+      redactSecrets(error.response?.data?.errorMessage || error.message),
     );
     if (error instanceof functions.https.HttpsError) throw error;
     throw new functions.https.HttpsError(
       'internal',
-      error.response?.data?.errorMessage || 'M-Pesa request failed.',
+      redactSecrets(error.response?.data?.errorMessage) || 'M-Pesa request failed.',
     );
   }
 });
@@ -659,23 +663,21 @@ async function flagPayment(paymentRef, details) {
 }
 
 exports.mpesaCallback = withCallbackSecret.https.onRequest(async (req, res) => {
-  if (!authenticateCallback(req, res)) return;
+  const ref = authenticateCallback(req, res, 'stk');
+  if (!ref) return;
   try {
     const result = extractStkResult(req.body);
     if (!result) {
       res.status(400).json({ ResultCode: 1, ResultDesc: 'Invalid callback' });
       return;
     }
-    const paymentSnapshot = await db
-      .collection('transactions')
-      .where('checkoutRequestId', '==', result.checkoutRequestId)
-      .limit(1)
-      .get();
-    const paymentDoc = paymentSnapshot.docs[0];
-    const payment = paymentDoc ? { id: paymentDoc.id, ...paymentDoc.data() } : null;
+    // The signed ref names our record; Daraja's ids in the body must be the ones stored on it.
+    const paymentDoc = await db.collection('transactions').doc(ref).get();
+    const payment = paymentDoc.exists ? { id: paymentDoc.id, ...paymentDoc.data() } : null;
     const known =
       payment &&
       ['job_payment', 'boost'].includes(payment.type) &&
+      payment.checkoutRequestId === result.checkoutRequestId &&
       (!payment.merchantRequestId || payment.merchantRequestId === result.merchantRequestId);
     if (!known) {
       res.status(404).json({ ResultCode: 1, ResultDesc: 'Unknown transaction' });
@@ -734,7 +736,7 @@ exports.mpesaCallback = withCallbackSecret.https.onRequest(async (req, res) => {
     }
     res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted' });
   } catch (error) {
-    functions.logger.error('M-Pesa callback failed', error);
+    functions.logger.error('M-Pesa callback failed', safeError(error));
     res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted with internal error' });
   }
 });
@@ -1313,8 +1315,8 @@ exports.initiateB2CPayout = withB2cSecrets.https.onCall(async (data, context) =>
         PartyA: process.env.MPESA_B2C_SHORTCODE,
         PartyB: phone,
         Remarks: 'Kazi wallet withdrawal',
-        QueueTimeOutURL: secureCallbackUrl(process.env.MPESA_B2C_TIMEOUT_URL),
-        ResultURL: secureCallbackUrl(process.env.MPESA_B2C_RESULT_URL),
+        QueueTimeOutURL: secureCallbackUrl(process.env.MPESA_B2C_TIMEOUT_URL, 'b2c', payoutRef.id),
+        ResultURL: secureCallbackUrl(process.env.MPESA_B2C_RESULT_URL, 'b2c', payoutRef.id),
         Occasion: `KAZI-${workerId.substring(0, 8)}`,
       },
       { headers: { Authorization: `Bearer ${token}` }, timeout: 30000 },
@@ -1343,42 +1345,33 @@ exports.initiateB2CPayout = withB2cSecrets.https.onCall(async (data, context) =>
       );
       transaction.update(payoutRef, {
         status: 'failed',
-        failureReason: error.message,
+        failureReason: redactSecrets(error.message),
       });
     });
     throw new functions.https.HttpsError('internal', 'B2C request failed.');
   }
 });
 
-async function findPayout(result) {
-  const attempts = [
-    ['conversationId', result.conversationId],
-    ['originatorConversationId', result.originatorConversationId],
-  ];
-  for (const [field, value] of attempts) {
-    if (!value) continue;
-    const snapshot = await db
-      .collection('transactions')
-      .where(field, '==', value)
-      .limit(1)
-      .get();
-    if (!snapshot.empty && snapshot.docs[0].data().type === 'withdrawal') {
-      return snapshot.docs[0].ref;
-    }
-  }
-  return null;
-}
-
 async function completeB2C(req, res, isTimeout) {
-  if (!authenticateCallback(req, res)) return;
+  const ref = authenticateCallback(req, res, 'b2c');
+  if (!ref) return;
   try {
     const result = extractB2cResult(req.body);
     if (!result) {
       res.status(400).json({ ResultCode: 1, ResultDesc: 'Invalid callback' });
       return;
     }
-    const payoutRef = await findPayout(result);
-    if (!payoutRef) {
+    // The signed ref names our payout; Daraja's ids in the body must be the ones stored on it.
+    const payoutRef = db.collection('transactions').doc(ref);
+    const payoutSnapshot = await payoutRef.get();
+    const stored = payoutSnapshot.data();
+    const idsMatch =
+      stored &&
+      stored.type === 'withdrawal' &&
+      ((result.conversationId && stored.conversationId === result.conversationId) ||
+        (result.originatorConversationId &&
+          stored.originatorConversationId === result.originatorConversationId));
+    if (!idsMatch) {
       res.status(404).json({ ResultCode: 1, ResultDesc: 'Unknown transaction' });
       return;
     }
@@ -1408,7 +1401,7 @@ async function completeB2C(req, res, isTimeout) {
     });
     res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted' });
   } catch (error) {
-    functions.logger.error('M-Pesa B2C callback failed', error);
+    functions.logger.error('M-Pesa B2C callback failed', safeError(error));
     res.status(500).json({ ResultCode: 1, ResultDesc: 'Internal error' });
   }
 }
@@ -1547,7 +1540,7 @@ exports.initiateBoostPayment = withDarajaSecrets.https.onCall(async (data, conte
         PartyA: phone,
         PartyB: process.env.MPESA_SHORTCODE,
         PhoneNumber: phone,
-        CallBackURL: secureCallbackUrl(process.env.MPESA_CALLBACK_URL),
+        CallBackURL: secureCallbackUrl(process.env.MPESA_CALLBACK_URL, 'stk', paymentRef.id),
         AccountReference: `BOOST-${jobId.substring(0, 12)}`,
         TransactionDesc: `Kazi ${tier} boost`,
       },
@@ -1563,7 +1556,7 @@ exports.initiateBoostPayment = withDarajaSecrets.https.onCall(async (data, conte
     return { status: 'pending', transactionId: paymentRef.id };
   } catch (error) {
     await paymentRef.set(
-      { status: 'failed', failureReason: error.message },
+      { status: 'failed', failureReason: redactSecrets(error.message) },
       { merge: true },
     );
     throw new functions.https.HttpsError('internal', 'Boost payment request failed.');
