@@ -4,7 +4,9 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "dev:staging": "set -a && . ./.env.staging && set +a && next dev",
     "build": "next build",
+    "build:staging": "set -a && . ./.env.staging && set +a && next build",
     "start": "next start",
     "lint": "next lint"
   },
