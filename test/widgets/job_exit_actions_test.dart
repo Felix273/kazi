@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kazi/widgets/job_exit_actions.dart';
@@ -144,6 +146,66 @@ void main() {
       await tester.pumpAndSettle();
       expect(calls, 1);
       expect(find.text('You have withdrawn from this job.'), findsOneWidget);
+    });
+  });
+
+  group('WorkerWithdrawAction (live job state)', () {
+    Future<StreamController<Map<String, dynamic>?>> pumpAction(WidgetTester tester) async {
+      final controller = StreamController<Map<String, dynamic>?>();
+      addTearDown(controller.close);
+      await tester.pumpWidget(
+        _host(WorkerWithdrawAction(jobStream: controller.stream, onConfirmed: () async {})),
+      );
+      return controller;
+    }
+
+    testWidgets('is hidden until the job has loaded', (tester) async {
+      await pumpAction(tester);
+      expect(find.text('Withdraw'), findsNothing);
+    });
+
+    testWidgets('is visible for a hired, escrowed, undisputed job', (tester) async {
+      final controller = await pumpAction(tester);
+      controller.add({'status': 'hired', 'paymentStatus': 'escrowed'});
+      await tester.pump();
+      expect(find.text('Withdraw'), findsOneWidget);
+    });
+
+    testWidgets('is hidden while a dispute is open', (tester) async {
+      final controller = await pumpAction(tester);
+      controller.add({'status': 'hired', 'paymentStatus': 'escrowed', 'disputeStatus': 'open'});
+      await tester.pump();
+      expect(find.text('Withdraw'), findsNothing);
+    });
+
+    testWidgets('is hidden while escrow is frozen', (tester) async {
+      final controller = await pumpAction(tester);
+      controller.add({'status': 'hired', 'paymentStatus': 'frozen'});
+      await tester.pump();
+      expect(find.text('Withdraw'), findsNothing);
+    });
+
+    testWidgets('is hidden once work has started or the job is gone', (tester) async {
+      final controller = await pumpAction(tester);
+      controller.add({'status': 'hired', 'paymentStatus': 'escrowed', 'workStatus': 'in_progress'});
+      await tester.pump();
+      expect(find.text('Withdraw'), findsNothing);
+
+      controller.add(null);
+      await tester.pump();
+      expect(find.text('Withdraw'), findsNothing);
+    });
+
+    testWidgets('disappears live when a dispute is filed', (tester) async {
+      final controller = await pumpAction(tester);
+      controller.add({'status': 'hired', 'paymentStatus': 'escrowed'});
+      await tester.pump();
+      expect(find.text('Withdraw'), findsOneWidget);
+
+      controller.add({'status': 'hired', 'paymentStatus': 'frozen', 'disputeStatus': 'open'});
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Withdraw'), findsNothing);
     });
   });
 

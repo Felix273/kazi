@@ -821,9 +821,12 @@ class _ApplicationCard extends StatelessWidget {
                 ),
                 if (status == 'accepted') ...[
                   const SizedBox(height: AppSpacing.sm),
-                  HiredJobExitButton(
-                    role: JobExitRole.worker,
-                    jobStatus: 'hired',
+                  WorkerWithdrawAction(
+                    jobStream: FirebaseFirestore.instance
+                        .collection('jobs')
+                        .doc(application['jobId'] as String)
+                        .snapshots()
+                        .map((document) => document.data()),
                     onConfirmed: onWithdraw,
                   ),
                 ],

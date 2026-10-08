@@ -106,6 +106,37 @@ class HiredJobExitButton extends StatelessWidget {
   }
 }
 
+/// Worker Withdraw button driven by the live job document, so it hides during disputes.
+class WorkerWithdrawAction extends StatelessWidget {
+  const WorkerWithdrawAction({
+    super.key,
+    required this.jobStream,
+    required this.onConfirmed,
+  });
+
+  final Stream<Map<String, dynamic>?> jobStream;
+  final Future<void> Function() onConfirmed;
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<Map<String, dynamic>?>(
+      stream: jobStream,
+      builder: (context, snapshot) {
+        final job = snapshot.data;
+        if (job == null) return const SizedBox.shrink();
+        return HiredJobExitButton(
+          role: JobExitRole.worker,
+          jobStatus: job['status'] as String?,
+          workStatus: job['workStatus'] as String?,
+          disputeStatus: job['disputeStatus'] as String?,
+          paymentStatus: job['paymentStatus'] as String?,
+          onConfirmed: onConfirmed,
+        );
+      },
+    );
+  }
+}
+
 /// Shows the outcome once a hired job has been cancelled and its escrow refunded.
 class JobRefundNote extends StatelessWidget {
   const JobRefundNote({
