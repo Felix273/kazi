@@ -1768,10 +1768,10 @@ exports.resolveDispute = callable.onCall(async (data, context) => {
       'disputeId and resolution are required.',
     );
   }
-  if (releasePayment && refundEmployer) {
+  if (Boolean(releasePayment) === Boolean(refundEmployer)) {
     throw new functions.https.HttpsError(
       'invalid-argument',
-      'Choose either releasePayment or refundEmployer, not both.',
+      'Choose exactly one outcome: releasePayment or refundEmployer.',
     );
   }
   const disputeRef = db.collection('disputes').doc(disputeId);
