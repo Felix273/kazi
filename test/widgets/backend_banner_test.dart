@@ -38,6 +38,13 @@ void main() {
     expect(_bannerColor(tester), Colors.red.shade700);
   });
 
+  testWidgets('staging project id is shown (real backend, red)', (tester) async {
+    await tester.pumpWidget(_app(emulator: false, projectId: 'kazi-staging'));
+
+    expect(find.text('REAL BACKEND · kazi-staging'), findsOneWidget);
+    expect(_bannerColor(tester), Colors.red.shade700);
+  });
+
   testWidgets('disabled (release builds): no banner, content untouched', (tester) async {
     await tester.pumpWidget(_app(emulator: false, enabled: false));
 
