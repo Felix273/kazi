@@ -699,7 +699,11 @@ exports.recordCheckIn = callable.onCall(async (data, context) => {
   return { status: 'in_progress' };
 });
 
-async function releaseJobPayment(jobId, actorId, checkout = null) {
+async function releaseJobPayment(
+  jobId,
+  actorId,
+  { checkout = null, guardDispute = false } = {},
+) {
   const jobRef = db.collection('jobs').doc(jobId);
   const earningRef = db.collection('transactions').doc(`earning_${jobId}`);
   return db.runTransaction(async (transaction) => {
@@ -711,7 +715,7 @@ async function releaseJobPayment(jobId, actorId, checkout = null) {
     if (![job.hiredWorkerId, job.employerId].includes(actorId)) {
       throw new functions.https.HttpsError('permission-denied', 'Not a job participant.');
     }
-    if (checkout) assertNoActiveDispute(job);
+    if (guardDispute) assertNoActiveDispute(job);
     if (job.paymentStatus === 'released') {
       const releasedAmount = Number(
         job.workerEarnsKES || computeFees(job.salaryKES).workerEarnsKES,
@@ -837,13 +841,16 @@ exports.recordCheckOut = callable.onCall(async (data, context) => {
   }
 
   const released = await releaseJobPayment(jobId, workerId, {
-    ref: checkinRef,
-    data: {
-      jobId,
-      workerId,
-      type: 'check_out',
-      location: new GeoPoint(userLocation.latitude, userLocation.longitude),
-      timestamp: FieldValue.serverTimestamp(),
+    guardDispute: true,
+    checkout: {
+      ref: checkinRef,
+      data: {
+        jobId,
+        workerId,
+        type: 'check_out',
+        location: new GeoPoint(userLocation.latitude, userLocation.longitude),
+        timestamp: FieldValue.serverTimestamp(),
+      },
     },
   });
   await sendNotificationToUser(
@@ -884,7 +891,7 @@ exports.processJobPayment = callable.onCall(async (data, context) => {
       'Work must be in progress before payment can be released.',
     );
   }
-  const result = await releaseJobPayment(jobId, userId);
+  const result = await releaseJobPayment(jobId, userId, { guardDispute: true });
   return { status: 'released', amount: result.amount };
 });
 
