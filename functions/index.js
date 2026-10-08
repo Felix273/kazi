@@ -600,6 +600,15 @@ function distanceKm(first, second) {
   return 2 * earthRadius * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+function assertNoActiveDispute(job) {
+  if (job.disputeStatus === 'open' || job.paymentStatus === 'frozen') {
+    throw new functions.https.HttpsError(
+      'failed-precondition',
+      'This job is under dispute. Check-in and check-out are paused until it is resolved.',
+    );
+  }
+}
+
 exports.recordCheckIn = callable.onCall(async (data, context) => {
   const workerId = requireAuth(context);
   const { jobId, latitude, longitude } = data || {};
@@ -629,6 +638,7 @@ exports.recordCheckIn = callable.onCall(async (data, context) => {
         alreadyCheckedIn: true,
       };
     }
+    assertNoActiveDispute(job);
     const jobLocation = job.location;
     const proximity = distanceKm(userLocation, {
       latitude: jobLocation.latitude,
@@ -689,7 +699,7 @@ exports.recordCheckIn = callable.onCall(async (data, context) => {
   return { status: 'in_progress' };
 });
 
-async function releaseJobPayment(jobId, actorId) {
+async function releaseJobPayment(jobId, actorId, checkout = null) {
   const jobRef = db.collection('jobs').doc(jobId);
   const earningRef = db.collection('transactions').doc(`earning_${jobId}`);
   return db.runTransaction(async (transaction) => {
@@ -701,6 +711,7 @@ async function releaseJobPayment(jobId, actorId) {
     if (![job.hiredWorkerId, job.employerId].includes(actorId)) {
       throw new functions.https.HttpsError('permission-denied', 'Not a job participant.');
     }
+    if (checkout) assertNoActiveDispute(job);
     if (job.paymentStatus === 'released') {
       const releasedAmount = Number(
         job.workerEarnsKES || computeFees(job.salaryKES).workerEarnsKES,
@@ -763,6 +774,7 @@ async function releaseJobPayment(jobId, actorId) {
       completedAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
     });
+    if (checkout) transaction.set(checkout.ref, checkout.data);
     transaction.set(
       userRef,
       { totalJobsCompleted: FieldValue.increment(1) },
@@ -810,6 +822,7 @@ exports.recordCheckOut = callable.onCall(async (data, context) => {
     );
   }
   const job = jobSnapshot.data();
+  assertNoActiveDispute(job);
   const jobLocation = job.location;
   if (
     distanceKm(userLocation, {
@@ -823,14 +836,16 @@ exports.recordCheckOut = callable.onCall(async (data, context) => {
     );
   }
 
-  await checkinRef.set({
-    jobId,
-    workerId,
-    type: 'check_out',
-    location: new GeoPoint(userLocation.latitude, userLocation.longitude),
-    timestamp: FieldValue.serverTimestamp(),
+  const released = await releaseJobPayment(jobId, workerId, {
+    ref: checkinRef,
+    data: {
+      jobId,
+      workerId,
+      type: 'check_out',
+      location: new GeoPoint(userLocation.latitude, userLocation.longitude),
+      timestamp: FieldValue.serverTimestamp(),
+    },
   });
-  const released = await releaseJobPayment(jobId, workerId);
   await sendNotificationToUser(
     job.employerId,
     'Job completed',
