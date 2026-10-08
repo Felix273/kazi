@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 
+import '../../constants/app_constants.dart';
 import '../../models/job_model.dart';
 import '../../services/payment_service.dart';
 import '../../utils/app_theme.dart';
@@ -207,7 +208,8 @@ class _ViewApplicantsScreenState extends State<ViewApplicantsScreen> {
 
     final employerPays =
         (job['employerPaysKES'] as num?)?.toDouble() ??
-        ((job['salaryKES'] as num?)?.toDouble() ?? 0) * 1.10;
+        ((job['salaryKES'] as num?)?.toDouble() ?? 0) *
+            (1 + AppConstants.employerFeePercent);
 
     final workerName = application['workerName'] as String? ?? 'this applicant';
 

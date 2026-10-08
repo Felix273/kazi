@@ -1,6 +1,7 @@
 'use strict';
 
-// Keep in sync with AppConstants (Dart) and the fee checks in firestore.rules.
+// Mirrored in firestore.rules (feesMatchSalary) and lib/constants/app_constants.dart;
+// test/fee_parity_test.dart fails if they drift.
 const EMPLOYER_FEE_PERCENT = 0.1;
 const WORKER_FEE_PERCENT = 0.05;
 const PLATFORM_FEE_PERCENT = 0.15;

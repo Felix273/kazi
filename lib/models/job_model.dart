@@ -1,5 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import '../constants/app_constants.dart';
+
 class JobModel {
   final String id;
   final String title;
@@ -187,9 +189,9 @@ class JobModel {
     );
   }
 
-  double get employerPays => salaryKES * 1.10;
-  double get workerEarns => salaryKES * 0.95;
-  double get platformFee => salaryKES * 0.15;
+  double get employerPays => salaryKES * (1 + AppConstants.employerFeePercent);
+  double get workerEarns => salaryKES * (1 - AppConstants.workerFeePercent);
+  double get platformFee => salaryKES * AppConstants.platformFeePercent;
 
   static const Map<String, double> _complexityMultipliers = {
     'simple': 1.0,

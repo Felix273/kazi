@@ -47,7 +47,8 @@ class AppConstants {
   static const String ratingEmployerToWorker = 'employer_to_worker';
   static const String ratingWorkerToEmployer = 'worker_to_employer';
 
-  // Commission Structure
+  // Commission Structure. Mirrored in functions/feeConfig.js and firestore.rules;
+  // test/fee_parity_test.dart fails if they drift.
   static const double employerFeePercent = 0.10; // 10%
   static const double workerFeePercent = 0.05; // 5%
   static const double platformFeePercent = 0.15; // 15%

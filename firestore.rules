@@ -189,7 +189,7 @@ service cloud.firestore {
       allow delete: if false;
 
       function feesMatchSalary(data) {
-        // Percentages mirror functions/feeConfig.js.
+        // Mirrors functions/feeConfig.js and lib/constants/app_constants.dart (test/fee_parity_test.dart).
         return data.salaryKES is number
           && data.employerPaysKES is number
           && data.workerEarnsKES is number
