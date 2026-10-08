@@ -4,6 +4,11 @@ import React, { useEffect, useState } from "react";
 import { collection, onSnapshot, query, orderBy } from "firebase/firestore";
 import { httpsCallable } from "firebase/functions";
 import { db, functions } from "@/lib/firebase";
+import {
+  buildResolvePayload,
+  canConfirmResolution,
+  type DisputeOutcome,
+} from "@/lib/disputeOutcome";
 import { AlertTriangle, ShieldCheck, CheckCircle2 } from "lucide-react";
 
 interface DisputeItem {
@@ -25,8 +30,8 @@ export default function DisputeCenterPage() {
   const [disputes, setDisputes] = useState<DisputeItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
-  const [resolutionNote, setResolutionNote] = useState<string>("");
-  const [releasePayment, setReleasePayment] = useState<boolean>(true);
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [outcomes, setOutcomes] = useState<Record<string, DisputeOutcome>>({});
 
   useEffect(() => {
     const q = query(collection(db, "disputes"), orderBy("createdAt", "desc"));
@@ -64,20 +69,15 @@ export default function DisputeCenterPage() {
   }, []);
 
   const handleResolveDispute = async (disputeId: string) => {
-    if (!resolutionNote.trim()) {
-      alert("Please enter a resolution summary note.");
-      return;
-    }
+    const note = notes[disputeId] ?? "";
+    const outcome = outcomes[disputeId];
+    if (!canConfirmResolution(note, outcome)) return;
     setResolvingId(disputeId);
     try {
       const resolveFn = httpsCallable(functions, "resolveDispute");
-      await resolveFn({
-        disputeId,
-        resolution: resolutionNote,
-        releasePayment,
-      });
+      await resolveFn(buildResolvePayload(disputeId, note, outcome));
       alert("Dispute successfully resolved!");
-      setResolutionNote("");
+      setNotes((current) => ({ ...current, [disputeId]: "" }));
     } catch (err: any) {
       alert(`Error resolving dispute: ${err.message || err}`);
     } finally {
@@ -151,24 +151,45 @@ export default function DisputeCenterPage() {
                   <textarea
                     rows={3}
                     placeholder="Enter official resolution decision and details..."
-                    value={resolutionNote}
-                    onChange={(e) => setResolutionNote(e.target.value)}
+                    value={notes[dispute.id] ?? ""}
+                    onChange={(e) =>
+                      setNotes((current) => ({ ...current, [dispute.id]: e.target.value }))
+                    }
                     className="w-full p-3 border border-gray-200 rounded-lg text-sm focus:outline-none focus:border-green-600"
                   />
 
                   <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
-                    <label className="flex items-center space-x-2 text-xs font-medium text-gray-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={releasePayment}
-                        onChange={(e) => setReleasePayment(e.target.checked)}
-                        className="rounded border-gray-300 text-green-700 focus:ring-green-600"
-                      />
-                      <span>Release escrowed funds upon resolution</span>
-                    </label>
+                    <fieldset className="flex items-center space-x-4 text-xs font-medium text-gray-700">
+                      <legend className="sr-only">Escrow outcome (required)</legend>
+                      <label className="flex items-center space-x-2 cursor-pointer">
+                        <input
+                          type="radio"
+                          name={`outcome-${dispute.id}`}
+                          checked={outcomes[dispute.id] === "release"}
+                          onChange={() =>
+                            setOutcomes((current) => ({ ...current, [dispute.id]: "release" }))
+                          }
+                        />
+                        <span>Release to worker</span>
+                      </label>
+                      <label className="flex items-center space-x-2 cursor-pointer">
+                        <input
+                          type="radio"
+                          name={`outcome-${dispute.id}`}
+                          checked={outcomes[dispute.id] === "refund"}
+                          onChange={() =>
+                            setOutcomes((current) => ({ ...current, [dispute.id]: "refund" }))
+                          }
+                        />
+                        <span>Refund employer</span>
+                      </label>
+                    </fieldset>
 
                     <button
-                      disabled={resolvingId === dispute.id}
+                      disabled={
+                        resolvingId === dispute.id ||
+                        !canConfirmResolution(notes[dispute.id] ?? "", outcomes[dispute.id])
+                      }
                       onClick={() => handleResolveDispute(dispute.id)}
                       className="px-4 py-2 bg-slate-900 text-white rounded-lg text-xs font-semibold hover:bg-slate-800 disabled:opacity-50"
                     >
