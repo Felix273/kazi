@@ -252,6 +252,8 @@ async function revertFailedHiring(transactionData, resultDescription) {
         status: 'open',
         paymentStatus: 'failed',
         pendingWorkerId: FieldValue.delete(),
+        escrowTransactionId: FieldValue.delete(),
+        escrowAmountKES: FieldValue.delete(),
         updatedAt: FieldValue.serverTimestamp(),
       });
     }
@@ -323,6 +325,8 @@ exports.initiateSTKPush = callable.onCall(async (data, context) => {
 
     transaction.update(jobRef, {
       ...fees,
+      escrowTransactionId: paymentRef.id,
+      escrowAmountKES: amount,
       status: 'payment_pending',
       paymentStatus: 'pending',
       pendingWorkerId: workerId,
@@ -475,6 +479,8 @@ exports.mockHireApplicant = callable.onCall(async (data, context) => {
 
     transaction.update(jobRef, {
       ...fees,
+      escrowTransactionId: paymentRef.id,
+      escrowAmountKES: amount,
       status: 'hired',
       paymentStatus: 'escrowed',
       hiredWorkerId: workerId,
@@ -699,20 +705,25 @@ exports.recordCheckIn = callable.onCall(async (data, context) => {
   return { status: 'in_progress' };
 });
 
-async function releaseJobPayment(
+function releaseTxn(
   jobId,
   actorId,
-  { checkout = null, guardDispute = false } = {},
+  {
+    checkout = null,
+    guardDispute = false,
+    allowFrozen = false,
+    jobUpdate = {},
+  } = {},
 ) {
   const jobRef = db.collection('jobs').doc(jobId);
   const earningRef = db.collection('transactions').doc(`earning_${jobId}`);
-  return db.runTransaction(async (transaction) => {
+  return async (transaction) => {
     const jobSnapshot = await transaction.get(jobRef);
     if (!jobSnapshot.exists) {
       throw new functions.https.HttpsError('not-found', 'Job not found.');
     }
     const job = jobSnapshot.data();
-    if (![job.hiredWorkerId, job.employerId].includes(actorId)) {
+    if (actorId && ![job.hiredWorkerId, job.employerId].includes(actorId)) {
       throw new functions.https.HttpsError('permission-denied', 'Not a job participant.');
     }
     if (guardDispute) assertNoActiveDispute(job);
@@ -722,7 +733,10 @@ async function releaseJobPayment(
       );
       return { amount: releasedAmount, alreadyReleased: true, job };
     }
-    if (job.paymentStatus !== 'escrowed') {
+    if (
+      job.paymentStatus !== 'escrowed' &&
+      !(allowFrozen && job.paymentStatus === 'frozen')
+    ) {
       throw new functions.https.HttpsError(
         'failed-precondition',
         'Job payment is not held in escrow.',
@@ -777,6 +791,7 @@ async function releaseJobPayment(
       paymentStatus: 'released',
       completedAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
+      ...jobUpdate,
     });
     if (checkout) transaction.set(checkout.ref, checkout.data);
     transaction.set(
@@ -795,7 +810,94 @@ async function releaseJobPayment(
       );
     }
     return { amount, alreadyReleased: false, job };
-  });
+  };
+}
+
+async function releaseJobPayment(jobId, actorId, options = {}) {
+  return db.runTransaction(releaseTxn(jobId, actorId, options));
+}
+
+function refundTxn(
+  jobId,
+  { actorId = null, guardDispute = false, allowFrozen = false, jobUpdate = {} } = {},
+) {
+  const jobRef = db.collection('jobs').doc(jobId);
+  return async (transaction) => {
+    const jobSnapshot = await transaction.get(jobRef);
+    if (!jobSnapshot.exists) {
+      throw new functions.https.HttpsError('not-found', 'Job not found.');
+    }
+    const job = jobSnapshot.data();
+    if (actorId && ![job.hiredWorkerId, job.employerId].includes(actorId)) {
+      throw new functions.https.HttpsError('permission-denied', 'Not a job participant.');
+    }
+    if (guardDispute) assertNoActiveDispute(job);
+    if (job.paymentStatus === 'refunded') {
+      return { amount: Number(job.refundedAmountKES || 0), alreadyRefunded: true, job };
+    }
+    if (
+      job.paymentStatus !== 'escrowed' &&
+      !(allowFrozen && job.paymentStatus === 'frozen')
+    ) {
+      throw new functions.https.HttpsError(
+        'failed-precondition',
+        'Job payment is not held in escrow.',
+      );
+    }
+
+    const amount = Number(
+      job.escrowAmountKES ||
+        Math.max(1, Math.round(computeFees(job.salaryKES).employerPaysKES)),
+    );
+    const walletRef = db.collection('wallets').doc(job.employerId);
+    const walletSnapshot = await transaction.get(walletRef);
+    const currentBalance = Number(walletSnapshot.data()?.balanceKES || 0);
+
+    transaction.set(
+      walletRef,
+      {
+        userId: job.employerId,
+        balanceKES: currentBalance + amount,
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true },
+    );
+    transaction.set(db.collection('transactions').doc(`refund_${jobId}`), {
+      userId: job.employerId,
+      employerId: job.employerId,
+      workerId: job.hiredWorkerId || null,
+      jobId,
+      type: 'refund',
+      amount,
+      description: `Refund for ${job.title || 'job'}`,
+      status: 'completed',
+      createdAt: FieldValue.serverTimestamp(),
+    });
+    if (job.escrowTransactionId) {
+      transaction.set(
+        db.collection('transactions').doc(job.escrowTransactionId),
+        { status: 'refunded', refundedAt: FieldValue.serverTimestamp() },
+        { merge: true },
+      );
+    }
+    transaction.update(jobRef, {
+      status: 'cancelled',
+      workStatus: 'cancelled',
+      paymentStatus: 'refunded',
+      refundedAmountKES: amount,
+      cancelledAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+      ...jobUpdate,
+    });
+    if (job.hiredApplicationId) {
+      transaction.set(
+        db.collection('applications').doc(job.hiredApplicationId),
+        { status: 'cancelled', cancelledAt: FieldValue.serverTimestamp() },
+        { merge: true },
+      );
+    }
+    return { amount, alreadyRefunded: false, job };
+  };
 }
 
 exports.recordCheckOut = callable.onCall(async (data, context) => {
@@ -1538,51 +1640,83 @@ exports.resolveDispute = callable.onCall(async (data, context) => {
   if (context.auth.token.admin !== true) {
     throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
   }
-  const { disputeId, resolution, releasePayment } = data || {};
+  const { disputeId, resolution, releasePayment, refundEmployer } = data || {};
   if (!disputeId || !resolution) {
     throw new functions.https.HttpsError(
       'invalid-argument',
       'disputeId and resolution are required.',
     );
   }
+  if (releasePayment && refundEmployer) {
+    throw new functions.https.HttpsError(
+      'invalid-argument',
+      'Choose either releasePayment or refundEmployer, not both.',
+    );
+  }
   const disputeRef = db.collection('disputes').doc(disputeId);
-  const disputeSnapshot = await disputeRef.get();
-  if (!disputeSnapshot.exists) {
-    throw new functions.https.HttpsError('not-found', 'Dispute not found.');
-  }
-  const dispute = disputeSnapshot.data();
-  await disputeRef.update({
-    status: 'resolved',
-    resolution,
-    resolvedBy: context.auth.uid,
-    resolvedAt: FieldValue.serverTimestamp(),
-    updatedAt: FieldValue.serverTimestamp(),
-  });
-  await db.collection('jobs').doc(dispute.jobId).set(
-    {
-      disputeStatus: 'resolved',
-      ...(releasePayment ? { paymentStatus: 'escrowed' } : {}),
+
+  const outcome = await db.runTransaction(async (transaction) => {
+    const disputeSnapshot = await transaction.get(disputeRef);
+    if (!disputeSnapshot.exists) {
+      throw new functions.https.HttpsError('not-found', 'Dispute not found.');
+    }
+    const dispute = disputeSnapshot.data();
+    if (dispute.status === 'resolved') {
+      return { dispute, alreadyResolved: true };
+    }
+
+    let payment = null;
+    if (releasePayment) {
+      payment = await releaseTxn(dispute.jobId, null, { allowFrozen: true })(transaction);
+    } else if (refundEmployer) {
+      payment = await refundTxn(dispute.jobId, { allowFrozen: true })(transaction);
+    }
+    transaction.set(
+      db.collection('jobs').doc(dispute.jobId),
+      { disputeStatus: 'resolved', updatedAt: FieldValue.serverTimestamp() },
+      { merge: true },
+    );
+    transaction.update(disputeRef, {
+      status: 'resolved',
+      resolution,
+      resolvedBy: context.auth.uid,
+      resolvedAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
-    },
-    { merge: true },
+    });
+    return { dispute, alreadyResolved: false, payment };
+  });
+
+  if (outcome.alreadyResolved) return { status: 'resolved', alreadyResolved: true };
+
+  const { dispute, payment } = outcome;
+  const notifications = [dispute.reporterId, dispute.reportedId].map((userId) =>
+    sendNotificationToUser(userId, 'Dispute resolved', resolution, {
+      type: 'dispute_resolved',
+      jobId: dispute.jobId,
+      disputeId,
+    }),
   );
-  if (releasePayment) {
-    await releaseJobPayment(dispute.jobId, dispute.reporterId);
+  if (payment && refundEmployer && !payment.alreadyRefunded) {
+    notifications.push(
+      sendNotificationToUser(
+        payment.job.employerId,
+        'Refund issued',
+        `KES ${payment.amount.toFixed(0)} has been refunded to your Kazi wallet.`,
+        { type: 'KAZI_PAYMENT', jobId: dispute.jobId },
+      ),
+    );
   }
-  await Promise.all([
-    sendNotificationToUser(
-      dispute.reporterId,
-      'Dispute resolved',
-      resolution,
-      { type: 'dispute_resolved', jobId: dispute.jobId, disputeId },
-    ),
-    sendNotificationToUser(
-      dispute.reportedId,
-      'Dispute resolved',
-      resolution,
-      { type: 'dispute_resolved', jobId: dispute.jobId, disputeId },
-    ),
-  ]);
+  if (payment && releasePayment && !payment.alreadyReleased) {
+    notifications.push(
+      sendNotificationToUser(
+        payment.job.hiredWorkerId,
+        'Payment released',
+        `KES ${payment.amount.toFixed(0)} has been added to your Kazi wallet.`,
+        { type: 'KAZI_PAYMENT', jobId: dispute.jobId },
+      ),
+    );
+  }
+  await Promise.all(notifications);
   return { status: 'resolved' };
 });
 
