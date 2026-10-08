@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../services/admin_service.dart';
 import '../../services/dispute_service.dart';
 import '../../utils/app_theme.dart';
+import '../../widgets/resolve_dispute_sheet.dart';
 
 class AdminDashboardScreen extends StatefulWidget {
   const AdminDashboardScreen({super.key});
@@ -287,84 +288,47 @@ class _AdminDisputesTab extends StatelessWidget {
   const _AdminDisputesTab();
 
   void _showResolveModal(BuildContext context, String disputeId) {
-    final resolutionController = TextEditingController();
-    bool releasePayment = false;
-
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       builder: (bottomSheetContext) {
-        return StatefulBuilder(
-          builder: (context, setState) {
-            return Padding(
-              padding: EdgeInsets.only(
-                left: AppSpacing.lg,
-                right: AppSpacing.lg,
-                top: AppSpacing.lg,
-                bottom: MediaQuery.of(bottomSheetContext).viewInsets.bottom +
-                    AppSpacing.lg,
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Resolve Dispute',
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                  ),
-                  const SizedBox(height: AppSpacing.md),
-                  TextField(
-                    controller: resolutionController,
-                    maxLines: 3,
-                    decoration: const InputDecoration(
-                      labelText: 'Resolution Summary',
-                      hintText: 'Describe outcome or actions taken...',
+        return Padding(
+          padding: EdgeInsets.only(
+            left: AppSpacing.lg,
+            right: AppSpacing.lg,
+            top: AppSpacing.lg,
+            bottom: MediaQuery.of(bottomSheetContext).viewInsets.bottom +
+                AppSpacing.lg,
+          ),
+          child: ResolveDisputeSheet(
+            onSubmit: (resolution, outcome) async {
+              try {
+                await DisputeService.resolveDispute(
+                  disputeId: disputeId,
+                  resolution: resolution,
+                  releasePayment: outcome == DisputeOutcome.releaseToWorker,
+                );
+                if (context.mounted) {
+                  Navigator.pop(bottomSheetContext);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        outcome == DisputeOutcome.releaseToWorker
+                            ? 'Dispute resolved. Payment released to the worker.'
+                            : 'Dispute resolved. Escrow refunded to the employer.',
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: AppSpacing.md),
-                  CheckboxListTile(
-                    value: releasePayment,
-                    title: const Text('Release Escrow Payment to Reporter'),
-                    onChanged: (val) {
-                      setState(() {
-                        releasePayment = val ?? false;
-                      });
-                    },
-                  ),
-                  const SizedBox(height: AppSpacing.lg),
-                  FilledButton(
-                    onPressed: () async {
-                      if (resolutionController.text.trim().isEmpty) return;
-                      try {
-                        await DisputeService.resolveDispute(
-                          disputeId: disputeId,
-                          resolution: resolutionController.text.trim(),
-                          releasePayment: releasePayment,
-                        );
-                        if (context.mounted) {
-                          Navigator.pop(bottomSheetContext);
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Dispute resolved successfully.'),
-                            ),
-                          );
-                        }
-                      } catch (error) {
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text(error.toString())),
-                          );
-                        }
-                      }
-                    },
-                    child: const Text('Confirm Resolution'),
-                  ),
-                ],
-              ),
-            );
-          },
+                  );
+                }
+              } catch (error) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(error.toString())),
+                  );
+                }
+              }
+            },
+          ),
         );
       },
     );

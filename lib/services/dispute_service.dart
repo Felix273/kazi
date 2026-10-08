@@ -63,13 +63,14 @@ class DisputeService {
   static Future<void> resolveDispute({
     required String disputeId,
     required String resolution,
-    bool releasePayment = false,
+    required bool releasePayment,
   }) async {
     try {
       await _functions.httpsCallable('resolveDispute').call({
         'disputeId': disputeId,
         'resolution': resolution,
         'releasePayment': releasePayment,
+        'refundEmployer': !releasePayment,
       });
     } on FirebaseFunctionsException catch (error) {
       throw StateError(error.message ?? 'Unable to resolve dispute.');
