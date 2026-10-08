@@ -47,6 +47,7 @@ app.*.map.json
 # Firebase Functions environment files
 functions/.env.*
 !functions/.env.example
+functions/.secret.*
 .firebase/
 **/.dart_tool/
 **/build/

@@ -24,9 +24,46 @@ const callable = functions.region(REGION).https;
 
 // Appended to the URLs we give Daraja; callbacks without it are rejected.
 const MPESA_CALLBACK_SECRET = defineSecret('MPESA_CALLBACK_SECRET');
-const withCallbackSecret = functions
-  .region(REGION)
-  .runWith({ secrets: [MPESA_CALLBACK_SECRET] });
+
+// Credentials live in Secret Manager; each function is bound only to the secrets it uses.
+const MPESA_CONSUMER_KEY = defineSecret('MPESA_CONSUMER_KEY');
+const MPESA_CONSUMER_SECRET = defineSecret('MPESA_CONSUMER_SECRET');
+const MPESA_PASSKEY = defineSecret('MPESA_PASSKEY');
+const MPESA_B2C_INITIATOR = defineSecret('MPESA_B2C_INITIATOR');
+const MPESA_B2C_SECURITY_CREDENTIAL = defineSecret('MPESA_B2C_SECURITY_CREDENTIAL');
+const SMTP_USER = defineSecret('SMTP_USER');
+const SMTP_PASSWORD = defineSecret('SMTP_PASSWORD');
+
+const SECRET_PARAMS = {
+  MPESA_CALLBACK_SECRET,
+  MPESA_CONSUMER_KEY,
+  MPESA_CONSUMER_SECRET,
+  MPESA_PASSKEY,
+  MPESA_B2C_INITIATOR,
+  MPESA_B2C_SECURITY_CREDENTIAL,
+  SMTP_USER,
+  SMTP_PASSWORD,
+};
+const DARAJA_SECRETS = [MPESA_CALLBACK_SECRET, MPESA_CONSUMER_KEY, MPESA_CONSUMER_SECRET, MPESA_PASSKEY];
+const B2C_SECRETS = [
+  MPESA_CALLBACK_SECRET,
+  MPESA_CONSUMER_KEY,
+  MPESA_CONSUMER_SECRET,
+  MPESA_B2C_INITIATOR,
+  MPESA_B2C_SECURITY_CREDENTIAL,
+];
+const SMTP_SECRETS = [SMTP_USER, SMTP_PASSWORD];
+
+const withCallbackSecret = functions.region(REGION).runWith({ secrets: [MPESA_CALLBACK_SECRET] });
+const withDarajaSecrets = functions.region(REGION).runWith({ secrets: DARAJA_SECRETS });
+const withB2cSecrets = functions.region(REGION).runWith({ secrets: B2C_SECRETS });
+const withSmtpSecrets = functions.region(REGION).runWith({ secrets: SMTP_SECRETS });
+
+// Secrets come from Secret Manager in the cloud and from the environment locally; plain config from the environment.
+function configValue(name) {
+  const secret = SECRET_PARAMS[name];
+  return secret ? secret.value() : process.env[name];
+}
 
 function requireAuth(context) {
   if (!context.auth) {
@@ -87,7 +124,7 @@ function authenticateCallback(req, res) {
 }
 
 function requireMpesaConfig(keys, label = 'M-Pesa') {
-  const missing = keys.filter((key) => !process.env[key]);
+  const missing = keys.filter((key) => !configValue(key));
   if (missing.length > 0) {
     throw new functions.https.HttpsError(
       'failed-precondition',
@@ -102,7 +139,7 @@ async function getAccessToken() {
     'M-Pesa API access',
   );
   const auth = Buffer.from(
-    `${process.env.MPESA_CONSUMER_KEY}:${process.env.MPESA_CONSUMER_SECRET}`,
+    `${configValue('MPESA_CONSUMER_KEY')}:${configValue('MPESA_CONSUMER_SECRET')}`,
   ).toString('base64');
   const response = await axios.get(
     `${mpesaBaseUrl()}/oauth/v1/generate?grant_type=client_credentials`,
@@ -329,7 +366,7 @@ async function revertFailedHiring(transactionData, resultDescription) {
   });
 }
 
-exports.initiateSTKPush = withCallbackSecret.https.onCall(async (data, context) => {
+exports.initiateSTKPush = withDarajaSecrets.https.onCall(async (data, context) => {
   const employerId = requireAuth(context);
   const { jobId, applicationId, workerId } = data || {};
   if (!jobId || !applicationId || !workerId) {
@@ -423,7 +460,7 @@ exports.initiateSTKPush = withCallbackSecret.https.onCall(async (data, context) 
     const token = await getAccessToken();
     const time = timestamp();
     const password = Buffer.from(
-      `${process.env.MPESA_SHORTCODE}${process.env.MPESA_PASSKEY}${time}`,
+      `${process.env.MPESA_SHORTCODE}${configValue('MPESA_PASSKEY')}${time}`,
     ).toString('base64');
     const response = await axios.post(
       `${mpesaBaseUrl()}/mpesa/stkpush/v1/processrequest`,
@@ -1178,7 +1215,7 @@ exports.processJobPayment = callable.onCall(async (data, context) => {
   return { status: 'released', amount: result.amount };
 });
 
-exports.initiateB2CPayout = withCallbackSecret.https.onCall(async (data, context) => {
+exports.initiateB2CPayout = withB2cSecrets.https.onCall(async (data, context) => {
   const workerId = requireAuth(context);
   const amount = Math.round(Number(data?.amount || 0));
   const phone = normalizePhone(data?.phone);
@@ -1242,7 +1279,7 @@ exports.initiateB2CPayout = withCallbackSecret.https.onCall(async (data, context
     'MPESA_B2C_RESULT_URL',
     'MPESA_B2C_TIMEOUT_URL',
   ];
-  const missing = required.filter((key) => !process.env[key]);
+  const missing = required.filter((key) => !configValue(key));
   if (missing.length > 0) {
     await db.runTransaction(async (transaction) => {
       transaction.set(
@@ -1269,8 +1306,8 @@ exports.initiateB2CPayout = withCallbackSecret.https.onCall(async (data, context
     const response = await axios.post(
       `${mpesaBaseUrl()}/mpesa/b2c/v1/paymentrequest`,
       {
-        InitiatorName: process.env.MPESA_B2C_INITIATOR,
-        SecurityCredential: process.env.MPESA_B2C_SECURITY_CREDENTIAL,
+        InitiatorName: configValue('MPESA_B2C_INITIATOR'),
+        SecurityCredential: configValue('MPESA_B2C_SECURITY_CREDENTIAL'),
         CommandID: 'BusinessPayment',
         Amount: amount,
         PartyA: process.env.MPESA_B2C_SHORTCODE,
@@ -1449,7 +1486,7 @@ async function finalizeBoost(payment, receipt) {
   }
 }
 
-exports.initiateBoostPayment = withCallbackSecret.https.onCall(async (data, context) => {
+exports.initiateBoostPayment = withDarajaSecrets.https.onCall(async (data, context) => {
   const employerId = requireAuth(context);
   const { jobId, tier } = data || {};
   const config = BOOST_TIERS[tier];
@@ -1497,7 +1534,7 @@ exports.initiateBoostPayment = withCallbackSecret.https.onCall(async (data, cont
     const token = await getAccessToken();
     const time = timestamp();
     const password = Buffer.from(
-      `${process.env.MPESA_SHORTCODE}${process.env.MPESA_PASSKEY}${time}`,
+      `${process.env.MPESA_SHORTCODE}${configValue('MPESA_PASSKEY')}${time}`,
     ).toString('base64');
     const response = await axios.post(
       `${mpesaBaseUrl()}/mpesa/stkpush/v1/processrequest`,
@@ -1997,8 +2034,8 @@ function generateOtpCode() {
 function getOtpMailer() {
   const host = process.env.SMTP_HOST;
   const port = Number(process.env.SMTP_PORT || 465);
-  const user = process.env.SMTP_USER;
-  const pass = process.env.SMTP_PASSWORD;
+  const user = configValue('SMTP_USER');
+  const pass = configValue('SMTP_PASSWORD');
   if (!host || !user || !pass) {
     throw new functions.https.HttpsError(
       'failed-precondition',
@@ -2031,7 +2068,7 @@ function renderOtpEmail({ name, code, minutes }) {
   };
 }
 
-exports.sendEmailOtp = callable(async (data, context) => {
+exports.sendEmailOtp = withSmtpSecrets.https.onCall(async (data, context) => {
   const email = String(data?.email || '').trim().toLowerCase();
   const purpose = String(data?.purpose || 'login');
   const displayName = String(data?.name || '').trim();
@@ -2062,7 +2099,7 @@ exports.sendEmailOtp = callable(async (data, context) => {
   try {
     const mailer = getOtpMailer();
     const fromName = process.env.OTP_FROM_NAME || 'Kazi';
-    const fromEmail = process.env.OTP_FROM_EMAIL || process.env.SMTP_USER;
+    const fromEmail = process.env.OTP_FROM_EMAIL || configValue('SMTP_USER');
     const message = renderOtpEmail({
       name: displayName,
       code,

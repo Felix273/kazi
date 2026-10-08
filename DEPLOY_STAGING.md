@@ -9,15 +9,48 @@ Run every command from the `kazi/` directory unless stated. Never run a deploy w
 2. Enable: Cloud Firestore (production mode), Authentication (Email/Password for the e2e suite, Phone for manual tests), Cloud Functions, Cloud Build, Artifact Registry.
 3. Create a service account for tests (roles: *Cloud Datastore User*, *Firebase Authentication Admin*) and download its key outside the repo, e.g. `~/keys/kazi-staging-sa.json`.
 4. Copy the web API key from Project settings.
-5. Create the functions env file (git-ignored):
+5. Create the functions env file (git-ignored). It holds non-secret configuration only:
 
    ```bash
    cp functions/env.staging.template functions/.env.kazi-staging
    $EDITOR functions/.env.kazi-staging      # fill in placeholders only with sandbox values
    ```
 
-6. Install: `cd functions && npm ci && cd ..`.
-7. The Flutter app and the admin dashboard are hard-wired to `kazi-e81ea` (see "Hard-coded project/region" below). A staging app build needs `flutterfire configure --project kazi-staging` into a separate options file; that is not set up yet.
+6. Set the secrets in Secret Manager (section "Secrets" below) before the first functions deploy.
+
+7. Install: `cd functions && npm ci && cd ..`.
+8. The Flutter app and the admin dashboard are hard-wired to `kazi-e81ea` (see "Hard-coded project/region" below). A staging app build needs `flutterfire configure --project kazi-staging` into a separate options file; that is not set up yet.
+
+## Secrets (Secret Manager)
+
+Eight values are secrets, declared with `defineSecret` in `functions/index.js` and bound only to the functions that read them:
+
+| Secret | Bound to |
+|---|---|
+| `MPESA_CALLBACK_SECRET` | `initiateSTKPush`, `initiateBoostPayment`, `initiateB2CPayout` (put in the URLs we give Daraja); `mpesaCallback`, `mpesaB2CResult`, `mpesaB2CTimeout` (verify it) |
+| `MPESA_CONSUMER_KEY`, `MPESA_CONSUMER_SECRET` | `initiateSTKPush`, `initiateBoostPayment`, `initiateB2CPayout` |
+| `MPESA_PASSKEY` | `initiateSTKPush`, `initiateBoostPayment` |
+| `MPESA_B2C_INITIATOR`, `MPESA_B2C_SECURITY_CREDENTIAL` | `initiateB2CPayout` |
+| `SMTP_USER`, `SMTP_PASSWORD` | `sendEmailOtp` |
+
+Set each one (the CLI prompts for the value, which is not echoed; do not pass secrets as command arguments):
+
+```bash
+for name in MPESA_CONSUMER_KEY MPESA_CONSUMER_SECRET MPESA_PASSKEY \
+            MPESA_B2C_INITIATOR MPESA_B2C_SECURITY_CREDENTIAL SMTP_USER SMTP_PASSWORD; do
+  firebase functions:secrets:set "$name" --project kazi-staging
+done
+
+# Unguessable callback token, generated and stored without ever being displayed:
+openssl rand -hex 32 | firebase functions:secrets:set MPESA_CALLBACK_SECRET --project kazi-staging --data-file -
+```
+
+Notes:
+- Do not also define these names in `functions/.env.kazi-staging`; the template leaves them out.
+- Deploying grants each function's service account access to the secrets it is bound to (the CLI asks for confirmation on first use). The `--data-file -` stdin form and the access grant are from the Firebase CLI documentation and have not been run here.
+- Rotate with `firebase functions:secrets:set <NAME>` again, then redeploy the functions that use it. After rotating `MPESA_CALLBACK_SECRET`, in-flight STK/B2C requests still carry the old token and their callbacks will be rejected (403).
+- The callback token travels in the URL query string, so it can appear in Google Cloud request logs. Restrict log access, and rotate it if logs are shared.
+- Emulator: put `NAME=value` lines in `functions/.secret.local` (git-ignored) or export the variables before starting the emulators. The e2e suite needs `MPESA_CALLBACK_SECRET=e2e-local-secret` (see section 3).
 
 ## 1. Deploy rules, indexes and functions
 
@@ -64,12 +97,15 @@ node functions/e2e/e2e.mjs
 
 Expected: `TOTAL 185  PASS 185  FAIL 0`, lines `staging cleanup: …` before and after, exit code 0. On failure the script still cleans up and exits 1.
 
-Emulator run (no credentials):
+Emulator run (no credentials). The functions and the suite must share the callback secret:
 
 ```bash
-MPESA_MOCK=true firebase emulators:start --only auth,firestore,functions --project demo-kazi-e2e &
-node functions/e2e/e2e.mjs
+MPESA_MOCK=true MPESA_CALLBACK_SECRET=e2e-local-secret \
+  firebase emulators:start --only auth,firestore,functions --project demo-kazi-e2e &
+node functions/e2e/e2e.mjs                 # E2E_CALLBACK_SECRET defaults to e2e-local-secret
 ```
+
+On staging the callback checks run only when `E2E_CALLBACK_SECRET` is set to the staging secret (read it from the Cloud console; it is not printed anywhere by these scripts). Without it that section is skipped.
 
 ## 4. Fee migration dry run
 
@@ -126,12 +162,13 @@ Also deployed with the source but not exported: `functions/feeConfig.js`, `funct
 |---|---|---|
 | `MPESA_MOCK` | instant payments, enables `mockHireApplicant` | `true` for e2e, `false` for Daraja |
 | `MPESA_ENV` | `sandbox` or `production` base URL | always (defaults to sandbox when unset) |
-| `MPESA_CONSUMER_KEY`, `MPESA_CONSUMER_SECRET` | Daraja OAuth token | STK and B2C |
-| `MPESA_SHORTCODE`, `MPESA_PASSKEY`, `MPESA_CALLBACK_URL` | STK push | `MPESA_MOCK=false` |
-| `MPESA_B2C_SHORTCODE`, `MPESA_B2C_INITIATOR`, `MPESA_B2C_SECURITY_CREDENTIAL`, `MPESA_B2C_RESULT_URL`, `MPESA_B2C_TIMEOUT_URL` | withdrawals | `MPESA_MOCK=false` |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, `OTP_FROM_NAME`, `OTP_FROM_EMAIL` | email OTP | email login |
+| `MPESA_SHORTCODE`, `MPESA_CALLBACK_URL` | STK push | `MPESA_MOCK=false` |
+| `MPESA_B2C_SHORTCODE`, `MPESA_B2C_RESULT_URL`, `MPESA_B2C_TIMEOUT_URL` | withdrawals | `MPESA_MOCK=false` |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `OTP_FROM_NAME`, `OTP_FROM_EMAIL` | email OTP | email login |
+| `MPESA_VERIFY_WITH_DARAJA` | optional Daraja confirmation hook (stub) | optional |
+| the eight secrets above | credentials | see "Secrets" |
 
-These come from a plain `.env` file shipped with the deployment, not Secret Manager. For production, move the Daraja secrets and SMTP password to Secret Manager.
+The first three rows and the last row of non-secret values come from `functions/.env.<project>`. The credentials listed under "Secrets" come from Secret Manager and are not in the env file. Optional flag: `MPESA_VERIFY_WITH_DARAJA=true` turns on the Daraja status-query hook, which is a stub (mock mode passes; real payments are flagged for review because the query is not implemented).
 
 ### Test and deploy prerequisites outside the repo
 
@@ -168,12 +205,12 @@ firebase deploy --only functions --project kazi-staging
 
 ## A. Callback URLs
 
-1. In the Daraja portal, for the sandbox app set the STK callback to
-   `https://europe-west1-kazi-staging.cloudfunctions.net/mpesaCallback`.
-   The URL is sent with each request from `MPESA_CALLBACK_URL`, so it must match the env file.
-2. For B2C set the result and timeout URLs to `…/mpesaB2CResult` and `…/mpesaB2CTimeout` (also read from `MPESA_B2C_RESULT_URL` and `MPESA_B2C_TIMEOUT_URL`).
-3. Check reachability: `curl -s -X POST -H 'content-type: application/json' -d '{}' https://europe-west1-kazi-staging.cloudfunctions.net/mpesaCallback` returns HTTP 400 `Invalid callback`. A 403 or 404 means the function is not deployed or not public.
-4. These callbacks do not authenticate the caller. Keep them on staging only until a verification step is added.
+1. Set `MPESA_CALLBACK_URL` in the env file to `https://europe-west1-kazi-staging.cloudfunctions.net/mpesaCallback` (no token). The function appends `?token=<MPESA_CALLBACK_SECRET>` itself on every request, so Daraja posts to the tokenised URL. (Daraja assumption: the per-request `CallBackURL` is honoured and its query string is preserved. If the sandbox only uses a URL registered in the portal, register the tokenised URL there instead.)
+2. For B2C set `MPESA_B2C_RESULT_URL` and `MPESA_B2C_TIMEOUT_URL` the same way (`…/mpesaB2CResult`, `…/mpesaB2CTimeout`, no token).
+3. Check the guard without revealing the token:
+   - `curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'content-type: application/json' -d '{}' https://europe-west1-kazi-staging.cloudfunctions.net/mpesaCallback` must print `403`.
+   - A `404` or a Google error page means the function is not deployed or not public.
+4. Callbacks are matched to a pending record we created: STK by `CheckoutRequestID` (and `MerchantRequestID`), B2C by `ConversationID` or `OriginatorConversationID`. Unknown ids get 404; replays are no-ops. A paid amount different from the job's `escrowAmountKES` sets the payment to `flagged` (and creates an `adminAlerts` row of type `payment_flagged`) instead of hiring.
 
 ## B. Amounts to test
 
@@ -213,7 +250,8 @@ For each step, open Firestore → Data in kazi-staging.
    - `transactions/platform_fee_{jobId}`: `type: platform_fee`, `amount` 150, `userId: platform`.
    - `users/{workerUid}.totalJobsCompleted` +1; application `completed`.
    - Both parties have notifications (`job_completed`, `KAZI_PAYMENT`) and rating prompts.
-7. **Repeat check-out and manual release.** Both must fail; wallet and ledger rows stay unchanged.
+7. **Forged and mismatched callbacks.** Post the same callback body without `?token=` (expect 403, nothing changes), with an unknown `CheckoutRequestID` (expect 404), and with `Amount` different from the job's `escrowAmountKES` (expect the transaction `flagged`, `paidAmountKES` and `expectedAmountKES` set, an `adminAlerts` row, and the job still `payment_pending`).
+8. **Repeat check-out and manual release.** Both must fail; wallet and ledger rows stay unchanged.
 
 ## D. Refund, then an employer B2C withdrawal
 
@@ -237,3 +275,15 @@ For each step, open Firestore → Data in kazi-staging.
    - Amount below 50: rejected with `Minimum withdrawal is KES 50`; amount above the balance: `Insufficient wallet balance`; both leave the wallet untouched.
    - Missing B2C env values: the call fails, the wallet is restored and the transaction `failed` with `Missing configuration: …`.
 7. Invariant after every step: `balanceKES + pendingWithdrawal + totalWithdrawnKES` equals the total ever credited to that wallet. Re-delivering the result callback must change nothing (the code ignores a payout already `completed` or `failed`).
+
+## Daraja assumptions in the callback code
+
+None of these has been verified against Daraja. Confirm each in the sandbox before trusting it.
+
+1. STK callbacks arrive as `Body.stkCallback` with `CheckoutRequestID`, `MerchantRequestID`, `ResultCode`, `ResultDesc` and, on success, `CallbackMetadata.Item` entries named `Amount` and `MpesaReceiptNumber`.
+2. The `Amount` in a successful callback is the amount we asked for, as a number comparable with `escrowAmountKES`. A success callback without `Amount` is flagged.
+3. B2C results arrive as `Result` with `ResultCode`, `ConversationID` and `OriginatorConversationID`; the timeout callback has the same shape (a missing `ResultCode` counts as failure).
+4. Daraja posts to the per-request callback URLs with the query string intact and sends no signature or auth header, so the URL token is the only authentication.
+5. Daraja does not need a non-200 response to stop retrying; unknown and replayed callbacks are answered 404 and 200 respectively.
+6. The B2C `ConversationID` is stored after the B2C request returns. A result that arrives before that write is rejected as unknown (404) and the payout stays `processing`; there is no reconciliation job for stuck payouts yet.
+7. The STK status-query endpoint (`/mpesa/stkpushquery/v1/query`) is a TODO in `functions/mpesaSecurity.js`; the flag `MPESA_VERIFY_WITH_DARAJA` fails closed for real payments until it is implemented.
