@@ -831,7 +831,14 @@ async function releaseJobPayment(jobId, actorId, options = {}) {
 
 function refundTxn(
   jobId,
-  { actorId = null, guardDispute = false, allowFrozen = false, jobUpdate = {} } = {},
+  {
+    actorId = null,
+    guardDispute = false,
+    allowFrozen = false,
+    precheck = null,
+    applicationStatus = 'cancelled',
+    jobUpdate = {},
+  } = {},
 ) {
   const jobRef = db.collection('jobs').doc(jobId);
   return async (transaction) => {
@@ -847,6 +854,7 @@ function refundTxn(
     if (job.paymentStatus === 'refunded') {
       return { amount: Number(job.refundedAmountKES || 0), alreadyRefunded: true, job };
     }
+    if (precheck) precheck(job);
     if (
       job.paymentStatus !== 'escrowed' &&
       !(allowFrozen && job.paymentStatus === 'frozen')
@@ -874,7 +882,7 @@ function refundTxn(
       },
       { merge: true },
     );
-    transaction.set(db.collection('transactions').doc(`refund_${jobId}`), {
+    transaction.set(db.collection('transactions').doc(`refund_${job.escrowTransactionId || jobId}`), {
       userId: job.employerId,
       employerId: job.employerId,
       workerId: job.hiredWorkerId || null,
@@ -899,12 +907,12 @@ function refundTxn(
       refundedAmountKES: amount,
       cancelledAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
-      ...jobUpdate,
+      ...(typeof jobUpdate === 'function' ? jobUpdate(job) : jobUpdate),
     });
     if (job.hiredApplicationId) {
       transaction.set(
         db.collection('applications').doc(job.hiredApplicationId),
-        { status: 'cancelled', cancelledAt: FieldValue.serverTimestamp() },
+        { status: typeof applicationStatus === 'function' ? applicationStatus(job) : applicationStatus, cancelledAt: FieldValue.serverTimestamp() },
         { merge: true },
       );
     }
@@ -980,6 +988,70 @@ exports.recordCheckOut = callable.onCall(async (data, context) => {
     { type: 'KAZI_PAYMENT', jobId },
   );
   return { status: 'completed', amount: released.amount };
+});
+
+exports.cancelHiredJob = callable.onCall(async (data, context) => {
+  const actorId = requireAuth(context);
+  const { jobId } = data || {};
+  if (!jobId) {
+    throw new functions.https.HttpsError('invalid-argument', 'jobId is required.');
+  }
+
+  const refund = await db.runTransaction(
+    refundTxn(jobId, {
+      actorId,
+      guardDispute: true,
+      precheck: (job) => {
+        if (job.status !== 'hired') {
+          throw new functions.https.HttpsError(
+            'failed-precondition',
+            'Only a hired job that has not started can be cancelled.',
+          );
+        }
+        if (job.workStatus === 'in_progress') {
+          throw new functions.https.HttpsError(
+            'failed-precondition',
+            'Work has started. File a dispute to resolve this job.',
+          );
+        }
+      },
+      applicationStatus: (job) =>
+        actorId === job.employerId ? 'cancelled' : 'withdrawn',
+      jobUpdate: (job) =>
+        actorId === job.employerId
+          ? {}
+          : {
+              status: 'open',
+              paymentStatus: 'not_started',
+              workStatus: FieldValue.delete(),
+              hiredWorkerId: FieldValue.delete(),
+              hiredWorkerName: FieldValue.delete(),
+              hiredApplicationId: FieldValue.delete(),
+              hiredAt: FieldValue.delete(),
+              escrowTransactionId: FieldValue.delete(),
+              escrowAmountKES: FieldValue.delete(),
+              cancelledAt: FieldValue.delete(),
+            },
+    }),
+  );
+
+  const { job } = refund;
+  const byEmployer = actorId === job.employerId;
+  if (!refund.alreadyRefunded) {
+    await sendNotificationToUser(
+      byEmployer ? job.hiredWorkerId : job.employerId,
+      byEmployer ? 'Job cancelled' : 'Worker withdrew',
+      byEmployer
+        ? `${job.title || 'The job'} was cancelled by the employer.`
+        : `${job.hiredWorkerName || 'The worker'} withdrew from ${job.title || 'your job'}. KES ${refund.amount.toFixed(0)} was refunded to your Kazi wallet and the job is open again.`,
+      { type: byEmployer ? 'job_cancelled' : 'worker_withdrew', jobId },
+    );
+  }
+  return {
+    status: refund.alreadyRefunded || byEmployer ? 'cancelled' : 'reopened',
+    refundedKES: refund.amount,
+    alreadyRefunded: Boolean(refund.alreadyRefunded),
+  };
 });
 
 exports.processJobPayment = callable.onCall(async (data, context) => {
