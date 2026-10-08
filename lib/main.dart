@@ -45,6 +45,7 @@ import 'services/analytics_service.dart';
 import 'services/notification_service.dart';
 import 'utils/app_strings.dart';
 import 'utils/app_theme.dart';
+import 'widgets/backend_banner.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -322,6 +323,13 @@ class KaziApp extends ConsumerWidget {
         ThemeModeOption.dark => ThemeMode.dark,
       },
       routerConfig: appRouter,
+      builder: (context, child) => BackendBanner(
+        projectId: Firebase.app().options.projectId,
+        usingEmulator: const bool.fromEnvironment(
+          'KAZI_USE_FIREBASE_EMULATORS',
+        ),
+        child: child ?? const SizedBox.shrink(),
+      ),
     );
   }
 }
