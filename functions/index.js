@@ -7,6 +7,7 @@ const nodemailer = require('nodemailer');
 const { FieldValue, Timestamp, GeoPoint } = require('firebase-admin/firestore');
 const { defineSecret } = require('firebase-functions/params');
 const { computeFees } = require('./feeConfig');
+const payouts = require('./payouts');
 const {
   verifyCallbackToken,
   buildCallbackUrl,
@@ -1303,53 +1304,59 @@ exports.initiateB2CPayout = withB2cSecrets.https.onCall(async (data, context) =>
     );
   }
 
+  let requestSent = false;
+  let response;
   try {
     const token = await getAccessToken();
-    const response = await axios.post(
-      `${mpesaBaseUrl()}/mpesa/b2c/v1/paymentrequest`,
-      {
-        InitiatorName: configValue('MPESA_B2C_INITIATOR'),
-        SecurityCredential: configValue('MPESA_B2C_SECURITY_CREDENTIAL'),
-        CommandID: 'BusinessPayment',
-        Amount: amount,
-        PartyA: process.env.MPESA_B2C_SHORTCODE,
-        PartyB: phone,
-        Remarks: 'Kazi wallet withdrawal',
-        QueueTimeOutURL: secureCallbackUrl(process.env.MPESA_B2C_TIMEOUT_URL, 'b2c', payoutRef.id),
-        ResultURL: secureCallbackUrl(process.env.MPESA_B2C_RESULT_URL, 'b2c', payoutRef.id),
-        Occasion: `KAZI-${workerId.substring(0, 8)}`,
-      },
-      { headers: { Authorization: `Bearer ${token}` }, timeout: 30000 },
-    );
-    await payoutRef.set(
-      {
-        conversationId: response.data.ConversationID,
-        originatorConversationId: response.data.OriginatorConversationID,
-      },
-      { merge: true },
-    );
-    return {
-      status: 'processing',
-      transactionId: payoutRef.id,
-      conversationId: response.data.ConversationID,
+    const body = {
+      InitiatorName: configValue('MPESA_B2C_INITIATOR'),
+      SecurityCredential: configValue('MPESA_B2C_SECURITY_CREDENTIAL'),
+      CommandID: 'BusinessPayment',
+      Amount: amount,
+      PartyA: process.env.MPESA_B2C_SHORTCODE,
+      PartyB: phone,
+      Remarks: 'Kazi wallet withdrawal',
+      QueueTimeOutURL: secureCallbackUrl(process.env.MPESA_B2C_TIMEOUT_URL, 'b2c', payoutRef.id),
+      ResultURL: secureCallbackUrl(process.env.MPESA_B2C_RESULT_URL, 'b2c', payoutRef.id),
+      Occasion: `KAZI-${workerId.substring(0, 8)}`,
     };
-  } catch (error) {
-    await db.runTransaction(async (transaction) => {
-      transaction.set(
-        walletRef,
-        {
-          balanceKES: FieldValue.increment(amount),
-          pendingWithdrawal: FieldValue.increment(-amount),
-        },
-        { merge: true },
-      );
-      transaction.update(payoutRef, {
-        status: 'failed',
-        failureReason: redactSecrets(error.message),
-      });
+    requestSent = true;
+    response = await axios.post(`${mpesaBaseUrl()}/mpesa/b2c/v1/paymentrequest`, body, {
+      headers: { Authorization: `Bearer ${token}` },
+      timeout: 30000,
     });
-    throw new functions.https.HttpsError('internal', 'B2C request failed.');
+  } catch (error) {
+    // Refund only when Daraja certainly did not take the request; otherwise an admin reviews it.
+    const status = error.response?.status;
+    const definitive = !requestSent || (status >= 400 && status < 500);
+    functions.logger.error('B2C request failed', safeError(error));
+    await payouts.failB2cRequest({
+      db,
+      payoutId: payoutRef.id,
+      definitive,
+      reason: redactSecrets(error.message),
+    });
+    throw new functions.https.HttpsError(
+      'internal',
+      definitive
+        ? 'B2C request failed.'
+        : 'The withdrawal request could not be confirmed. It is under review and your balance is held.',
+    );
   }
+
+  await payouts.saveConversationIds({
+    db,
+    payoutId: payoutRef.id,
+    ids: {
+      conversationId: response.data.ConversationID,
+      originatorConversationId: response.data.OriginatorConversationID,
+    },
+  });
+  return {
+    status: 'processing',
+    transactionId: payoutRef.id,
+    conversationId: response.data.ConversationID,
+  };
 });
 
 async function completeB2C(req, res, isTimeout) {
@@ -1361,44 +1368,11 @@ async function completeB2C(req, res, isTimeout) {
       res.status(400).json({ ResultCode: 1, ResultDesc: 'Invalid callback' });
       return;
     }
-    // The signed ref names our payout; Daraja's ids in the body must be the ones stored on it.
-    const payoutRef = db.collection('transactions').doc(ref);
-    const payoutSnapshot = await payoutRef.get();
-    const stored = payoutSnapshot.data();
-    const idsMatch =
-      stored &&
-      stored.type === 'withdrawal' &&
-      ((result.conversationId && stored.conversationId === result.conversationId) ||
-        (result.originatorConversationId &&
-          stored.originatorConversationId === result.originatorConversationId));
-    if (!idsMatch) {
+    const { outcome } = await payouts.handleB2cCallback({ db, ref, result, isTimeout });
+    if (outcome === 'unknown' || outcome === 'mismatch') {
       res.status(404).json({ ResultCode: 1, ResultDesc: 'Unknown transaction' });
       return;
     }
-    const success = !isTimeout && result.resultCode === 0;
-    await db.runTransaction(async (transaction) => {
-      const currentSnapshot = await transaction.get(payoutRef);
-      if (!currentSnapshot.exists) return;
-      const payout = currentSnapshot.data();
-      if (payout.status !== 'processing') return;
-
-      transaction.update(payoutRef, {
-        status: success ? 'completed' : 'failed',
-        resultDescription: result.resultDesc || (isTimeout ? 'Timed out' : 'Failed'),
-        completedAt: FieldValue.serverTimestamp(),
-      });
-      transaction.set(
-        db.collection('wallets').doc(payout.workerId),
-        {
-          pendingWithdrawal: FieldValue.increment(-payout.amount),
-          ...(success
-            ? { totalWithdrawnKES: FieldValue.increment(payout.amount) }
-            : { balanceKES: FieldValue.increment(payout.amount) }),
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true },
-      );
-    });
     res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted' });
   } catch (error) {
     functions.logger.error('M-Pesa B2C callback failed', safeError(error));
@@ -1413,6 +1387,21 @@ exports.mpesaB2CResult = withCallbackSecret.https.onRequest((req, res) =>
 exports.mpesaB2CTimeout = withCallbackSecret.https.onRequest((req, res) =>
   completeB2C(req, res, true),
 );
+
+// Withdrawals stuck in processing are flagged for an admin; money is never refunded or retried here.
+exports.flagStuckPayouts = functions
+  .region(REGION)
+  .pubsub.schedule('every 15 minutes')
+  .onRun(async () => {
+    const minutes = Number(process.env.PAYOUT_STUCK_MINUTES) || 30;
+    const { flagged } = await payouts.sweepStuckPayouts({
+      db,
+      now: new Date(),
+      thresholdMs: minutes * 60 * 1000,
+    });
+    if (flagged.length > 0) functions.logger.warn('Payouts flagged for review', { count: flagged.length });
+    return null;
+  });
 
 const BOOST_TIERS = {
   Basic: { amount: 50, milliseconds: 6 * 60 * 60 * 1000 },

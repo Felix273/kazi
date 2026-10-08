@@ -736,6 +736,15 @@ async function apply(w, jobId, jobTitle, employerId, applicantCountBefore) {
     check(CBK, 'forged B2C callbacks changed nothing', JSON.stringify(await wallet()) === '[600,500,0]' && (await read('transactions/payout1')).status === 'processing', JSON.stringify(await wallet()));
     const unknownB2c = await postCallback('mpesaB2CResult', b2cBody({ ConversationID: 'AG_nope', OriginatorConversationID: 'orig-nope' }), b2cAuth('payout1'));
     check(CBK, 'unknown B2C conversation -> 404', unknownB2c.status === 404, `status ${unknownB2c.status}`);
+    await seedPayout('payout4', {});
+    const earlyIds = b2cBody({ ConversationID: 'AG_payout4', OriginatorConversationID: 'orig-payout4' });
+    const earlyRes = await postCallback('mpesaB2CResult', earlyIds, b2cAuth('payout4'));
+    const early4 = await read('transactions/payout4');
+    check(CBK, 'B2C result before the ids are saved is stored (200), not rejected', earlyRes.status === 200 && early4.earlyResult?.conversationId === 'AG_payout4', `status ${earlyRes.status}`);
+    check(CBK, 'an early result moves no money and leaves the payout processing', early4.status === 'processing' && JSON.stringify(await wallet()) === '[600,500,0]', JSON.stringify(await wallet()));
+    const earlyAgain = await postCallback('mpesaB2CResult', b2cBody({ ConversationID: 'AG_payout4', OriginatorConversationID: 'orig-payout4' }, 1), b2cAuth('payout4'));
+    check(CBK, 'a duplicate early result keeps the first one', earlyAgain.status === 200 && (await read('transactions/payout4')).earlyResult.resultCode === 0);
+    await seedPayout('payout1', { conversationId: 'AG_payout1', originatorConversationId: 'orig-payout1' });
     const okB2c = await postCallback('mpesaB2CResult', b2cBody({ ConversationID: 'AG_payout1', OriginatorConversationID: 'orig-payout1' }), b2cAuth('payout1'));
     check(CBK, 'valid B2C result completes the withdrawal', okB2c.status === 200 && (await read('transactions/payout1')).status === 'completed' && JSON.stringify(await wallet()) === '[600,0,500]', JSON.stringify(await wallet()));
     await postCallback('mpesaB2CResult', b2cBody({ ConversationID: 'AG_payout1', OriginatorConversationID: 'orig-payout1' }), b2cAuth('payout1'));

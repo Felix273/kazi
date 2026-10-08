@@ -212,6 +212,7 @@ With `NEXT_PUBLIC_KAZI_ENV=staging` every Firebase value must come from the env 
 | Callable | `initiateSTKPush`, `mockHireApplicant` (needs `MPESA_MOCK=true`), `recordCheckIn`, `recordCheckOut`, `cancelHiredJob`, `processJobPayment`, `initiateB2CPayout`, `initiateBoostPayment`, `sendNotification`, `sendBulkNotification` (admin), `alertAdmin`, `reviewUserVerification` (admin), `fileDispute`, `resolveDispute` (admin), `sendEmailOtp`, `verifyEmailOtp` |
 | HTTP (public, called by Daraja) | `mpesaCallback`, `mpesaB2CResult`, `mpesaB2CTimeout` |
 | Firestore triggers | `notifyNearbyJobSeekers` (jobs), `notifyChatRecipient` (chats/messages), `triggerRatingPrompt` (jobs update), `onJobCancelled` (jobs update), `updateAverageRating` (ratings create) |
+| Scheduled | `flagStuckPayouts` every 15 minutes (needs the Cloud Scheduler and Pub/Sub APIs on the Blaze plan) |
 
 Also deployed with the source but not exported: `functions/feeConfig.js`, `functions/scripts/*`, `functions/e2e/*`.
 
@@ -232,6 +233,7 @@ Also deployed with the source but not exported: `functions/feeConfig.js`, `funct
 | `MPESA_B2C_SHORTCODE`, `MPESA_B2C_RESULT_URL`, `MPESA_B2C_TIMEOUT_URL` | withdrawals | `MPESA_MOCK=false` |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `OTP_FROM_NAME`, `OTP_FROM_EMAIL` | email OTP | email login |
 | `MPESA_VERIFY_WITH_DARAJA` | optional Daraja confirmation hook (stub) | optional |
+| `PAYOUT_STUCK_MINUTES` | age after which a `processing` withdrawal is flagged (default 30) | optional |
 | the eight secrets above | credentials | see "Secrets" |
 
 The first three rows and the last row of non-secret values come from `functions/.env.<project>`. The credentials listed under "Secrets" come from Secret Manager and are not in the env file. Optional flag: `MPESA_VERIFY_WITH_DARAJA=true` turns on the Daraja status-query hook, which is a stub (mock mode passes; real payments are flagged for review because the query is not implemented).
@@ -351,5 +353,19 @@ None of these has been verified against Daraja. Confirm each in the sandbox befo
 3. B2C results arrive as `Result` with `ResultCode`, `ConversationID` and `OriginatorConversationID`; the timeout callback has the same shape (a missing `ResultCode` counts as failure).
 4. Daraja posts to the per-request callback URLs with the query string intact and sends no signature or auth header, so the per-request token is the only authentication.
 5. Daraja does not need a non-200 response to stop retrying; unknown and replayed callbacks are answered 404 and 200 respectively.
-6. The B2C `ConversationID` is stored after the B2C request returns. A result that arrives before that write is rejected as unknown (404) and the payout stays `processing`; there is no reconciliation job for stuck payouts yet.
+6. A B2C result can arrive before we have saved Daraja's `ConversationID`. It is kept on the payout (`earlyResult`) and applied when the ids are saved and match; a mismatch, or no match within `PAYOUT_STUCK_MINUTES`, sets the payout to `needs_review`. Which ids Daraja puts in the response and in the result is assumed to be the same pair.
 7. The STK status-query endpoint (`/mpesa/stkpushquery/v1/query`) is a TODO in `functions/mpesaSecurity.js`; the flag `MPESA_VERIFY_WITH_DARAJA` fails closed for real payments until it is implemented.
+
+## Stuck withdrawals (`needs_review`)
+
+`flagStuckPayouts` (every 15 minutes) and the B2C request handler never refund or retry money automatically. A withdrawal moves to `status: needs_review` with `flagReason`, `flaggedAt` and an `adminAlerts` row of type `payout_needs_review` when:
+
+| `flagReason` | Meaning | Wallet state |
+|---|---|---|
+| `no_conversation_id` | still `processing` after the threshold and Daraja's ids were never saved | balance reduced, `pendingWithdrawal` holds the amount |
+| `no_result` | ids saved but no result or timeout callback arrived | same |
+| `early_result_unmatched` | a result arrived before the ids and no ids were ever saved | same |
+| `early_result_mismatch` | the saved ids differ from the early result's | same |
+| `request_outcome_unknown` | the B2C request timed out or failed without a definite Daraja answer (anything other than a 4xx or an error before sending) | same |
+
+What an admin does: check the transaction in the Daraja portal (by `conversationId` or the time and amount), then either wait (a late result still settles a `needs_review` payout automatically) or edit the payout and wallet by hand. Requests Daraja rejected with a 4xx, or that failed before being sent, are refunded to the wallet automatically because no money left.
