@@ -44,6 +44,24 @@ app.*.map.json
 /android/app/profile
 /android/app/release
 
+# Environment files and credentials: only *.example / *.template files are committed
+.env
+.env.*
+!.env.example
+!.env.*.example
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.*.example
+*service-account*.json
+*-firebase-adminsdk-*.json
+google-services.staging.json
+GoogleService-Info.staging.plist
+keys/
+*.pem
+*.p12
+*.pfx
+
 # Firebase Functions environment files
 functions/.env.*
 !functions/.env.example

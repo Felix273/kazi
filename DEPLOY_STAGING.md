@@ -369,3 +369,27 @@ None of these has been verified against Daraja. Confirm each in the sandbox befo
 | `request_outcome_unknown` | the B2C request timed out or failed without a definite Daraja answer (anything other than a 4xx or an error before sending) | same |
 
 What an admin does: check the transaction in the Daraja portal (by `conversationId` or the time and amount), then either wait (a late result still settles a `needs_review` payout automatically) or edit the payout and wallet by hand. Requests Daraja rejected with a 4xx, or that failed before being sent, are refunded to the wallet automatically because no money left.
+
+## Repo hygiene
+
+Enable the pre-commit hook once per clone:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+It rejects `.env`/`.env.*` files (templates named `*.example` are allowed), `.secret.*` files, `*.pem`/`*.p12`/`*.pfx`, and any `.json` file with a `private_key` field (a service-account key under any name). It prints file names only, never contents. If `gitleaks` is installed it also scans the staged changes (`gitleaks git --pre-commit --staged --redact`, or `gitleaks protect --staged --redact` on older versions); without it the hook prints `gitleaks not installed: secret scan skipped.` and carries on. Install gitleaks from <https://github.com/gitleaks/gitleaks#installing>. Hook behaviour and the `.gitignore` entries are covered by `node --test functions/test/repoHygiene.test.js`.
+
+Scan the whole history (report file and commit only; neither tool was available when this was written, so these commands have not been run):
+
+```bash
+# gitleaks (v8.19+): values are redacted in the report
+gitleaks git --redact --no-banner --report-format json --report-path /tmp/gitleaks-history.json .
+jq -r '.[] | [.Commit[0:8], .File, .RuleID] | @tsv' /tmp/gitleaks-history.json | sort -u
+
+# trufflehog
+trufflehog git file://. --no-update --json \
+  | jq -r '[.SourceMetadata.Data.Git.commit[0:8], .SourceMetadata.Data.Git.file, .DetectorName] | @tsv' | sort -u
+```
+
+Anything real that is found must be rotated at the provider; deleting it from the latest commit does not remove it from history.
