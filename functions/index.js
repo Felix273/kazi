@@ -5,6 +5,7 @@ const admin = require('firebase-admin');
 const functions = require('firebase-functions');
 const nodemailer = require('nodemailer');
 const { FieldValue, Timestamp, GeoPoint } = require('firebase-admin/firestore');
+const { computeFees } = require('./feeConfig');
 
 admin.initializeApp();
 const db = admin.firestore();
@@ -315,12 +316,13 @@ exports.initiateSTKPush = callable.onCall(async (data, context) => {
       );
     }
 
-    const salary = Number(job.salaryKES || 0);
-    const amount = Math.max(1, Math.round(Number(job.employerPaysKES || salary * 1.1)));
-    const workerEarns = Number(job.workerEarnsKES || salary * 0.95);
-    const platformFee = Number(job.platformFeeKES || salary * 0.15);
+    const fees = computeFees(job.salaryKES);
+    const amount = Math.max(1, Math.round(fees.employerPaysKES));
+    const workerEarns = fees.workerEarnsKES;
+    const platformFee = fees.platformFeeKES;
 
     transaction.update(jobRef, {
+      ...fees,
       status: 'payment_pending',
       paymentStatus: 'pending',
       pendingWorkerId: workerId,
@@ -466,12 +468,13 @@ exports.mockHireApplicant = callable.onCall(async (data, context) => {
       );
     }
 
-    const salary = Number(job.salaryKES || 0);
-    const amount = Math.max(1, Math.round(Number(job.employerPaysKES || salary * 1.1)));
-    const workerEarns = Number(job.workerEarnsKES || salary * 0.95);
-    const platformFee = Number(job.platformFeeKES || salary * 0.15);
+    const fees = computeFees(job.salaryKES);
+    const amount = Math.max(1, Math.round(fees.employerPaysKES));
+    const workerEarns = fees.workerEarnsKES;
+    const platformFee = fees.platformFeeKES;
 
     transaction.update(jobRef, {
+      ...fees,
       status: 'hired',
       paymentStatus: 'escrowed',
       hiredWorkerId: workerId,
@@ -700,7 +703,7 @@ async function releaseJobPayment(jobId, actorId) {
     }
     if (job.paymentStatus === 'released') {
       const releasedAmount = Number(
-        job.workerEarnsKES || Number(job.salaryKES || 0) * 0.95,
+        job.workerEarnsKES || computeFees(job.salaryKES).workerEarnsKES,
       );
       return { amount: releasedAmount, alreadyReleased: true, job };
     }
@@ -712,7 +715,9 @@ async function releaseJobPayment(jobId, actorId) {
     }
 
     const workerId = job.hiredWorkerId;
-    const amount = Number(job.workerEarnsKES || Number(job.salaryKES || 0) * 0.95);
+    const fees = computeFees(job.salaryKES);
+    const amount = Number(job.workerEarnsKES || fees.workerEarnsKES);
+    const platformFee = Number(job.platformFeeKES || fees.platformFeeKES);
     const walletRef = db.collection('wallets').doc(workerId);
     const userRef = db.collection('users').doc(workerId);
     const walletSnapshot = await transaction.get(walletRef);
@@ -737,6 +742,17 @@ async function releaseJobPayment(jobId, actorId) {
       type: 'earning',
       amount,
       description: `Payment for ${job.title || 'job'}`,
+      status: 'completed',
+      createdAt: FieldValue.serverTimestamp(),
+    });
+    transaction.set(db.collection('transactions').doc(`platform_fee_${jobId}`), {
+      userId: 'platform',
+      employerId: job.employerId,
+      workerId,
+      jobId,
+      type: 'platform_fee',
+      amount: platformFee,
+      description: `Platform fee for ${job.title || 'job'}`,
       status: 'completed',
       createdAt: FieldValue.serverTimestamp(),
     });

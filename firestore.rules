@@ -171,6 +171,7 @@ service cloud.firestore {
         && request.resource.data.description is string
         && request.resource.data.salaryKES is number
         && request.resource.data.salaryKES > 0
+        && feesMatchSalary(request.resource.data)
         && request.resource.data.employerPaysKES is number
         && request.resource.data.workerEarnsKES is number
         && request.resource.data.platformFeeKES is number
@@ -187,10 +188,22 @@ service cloud.firestore {
 
       allow delete: if false;
 
+      function feesMatchSalary(data) {
+        // Percentages mirror functions/feeConfig.js.
+        return data.salaryKES is number
+          && data.employerPaysKES is number
+          && data.workerEarnsKES is number
+          && data.platformFeeKES is number
+          && math.abs(data.employerPaysKES - data.salaryKES * 1.10) < 0.01
+          && math.abs(data.workerEarnsKES - data.salaryKES * 0.95) < 0.01
+          && math.abs(data.platformFeeKES - data.salaryKES * 0.15) < 0.01;
+      }
+
       function employerEditsOpenJob() {
         return resource.data.employerId == request.auth.uid
           && resource.data.status == 'open'
           && request.resource.data.status == 'open'
+          && feesMatchSalary(request.resource.data)
           && request.resource.data.employerId == resource.data.employerId
           && request.resource.data.paymentStatus == resource.data.paymentStatus
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
