@@ -61,10 +61,11 @@ test('migrateJobFees.js refuses to start against a real project', () => {
   assert.match(result.stderr, refusal);
 });
 
-test('migrateJobFees.js refuses staging', () => {
+test('migrateJobFees.js refuses staging without a service-account key file', () => {
   const result = runScript('scripts/migrateJobFees.js', { STAGING: 'true', GCLOUD_PROJECT: 'kazi-staging' });
   assert.equal(result.status, 1);
   assert.match(result.stderr, refusal);
+  assert.match(result.stderr, /GOOGLE_APPLICATION_CREDENTIALS/);
 });
 
 test('e2e.mjs refuses to start against a real project', () => {

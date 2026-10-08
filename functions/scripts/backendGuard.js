@@ -36,4 +36,67 @@ function resolveTarget(env = process.env, { allowStaging = false, defaultProject
   );
 }
 
-module.exports = { resolveTarget, STAGING_ALLOWLIST };
+function assertApplyAllowed(target, apply) {
+  if (apply && target.mode !== 'emulator') {
+    throw refuse('--apply is only allowed against the emulator; this target is staging (read-only dry run).');
+  }
+}
+
+// Staging reads need a service-account key file, never a user's own credentials.
+function assertServiceAccountKey(file) {
+  const fs = require('node:fs');
+  if (!file) {
+    throw refuse('a staging dry run needs GOOGLE_APPLICATION_CREDENTIALS pointing at a read-only service-account key file.');
+  }
+  let key;
+  try {
+    key = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    throw refuse(`GOOGLE_APPLICATION_CREDENTIALS (${file}) is not a readable JSON key file.`);
+  }
+  if (key.type !== 'service_account') {
+    throw refuse('GOOGLE_APPLICATION_CREDENTIALS must be a service-account key (type "service_account").');
+  }
+  return key.client_email;
+}
+
+const READ_PERMISSIONS = ['datastore.entities.get', 'datastore.entities.list'];
+const WRITE_PERMISSIONS = ['datastore.entities.create', 'datastore.entities.update', 'datastore.entities.delete'];
+
+async function testProjectPermissions(projectId, permissions) {
+  const { GoogleAuth } = require('google-auth-library');
+  const client = await new GoogleAuth({ scopes: ['https://www.googleapis.com/auth/cloud-platform'] }).getClient();
+  const { token } = await client.getAccessToken();
+  const response = await fetch(`https://cloudresourcemanager.googleapis.com/v1/projects/${projectId}:testIamPermissions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ permissions }),
+  });
+  if (!response.ok) throw new Error(`testIamPermissions failed with HTTP ${response.status}`);
+  return (await response.json()).permissions || [];
+}
+
+// Fails closed: any write permission, missing read access, or a failed check refuses the run.
+async function assertReadOnlyCredentials({ projectId, testPermissions = (permissions) => testProjectPermissions(projectId, permissions) }) {
+  let granted;
+  try {
+    granted = await testPermissions([...READ_PERMISSIONS, ...WRITE_PERMISSIONS]);
+  } catch (error) {
+    throw refuse(`could not verify that the credentials are read-only (${error.message}).`);
+  }
+  const writable = WRITE_PERMISSIONS.filter((permission) => granted.includes(permission));
+  if (writable.length > 0) {
+    throw refuse(`the credentials can write to ${projectId} (${writable.join(', ')}). Use a service account with only roles/datastore.viewer.`);
+  }
+  if (!READ_PERMISSIONS.every((permission) => granted.includes(permission))) {
+    throw refuse(`the credentials cannot read ${projectId} Firestore. Grant roles/datastore.viewer.`);
+  }
+}
+
+module.exports = {
+  resolveTarget,
+  assertApplyAllowed,
+  assertServiceAccountKey,
+  assertReadOnlyCredentials,
+  STAGING_ALLOWLIST,
+};

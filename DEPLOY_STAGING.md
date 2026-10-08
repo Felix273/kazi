@@ -109,20 +109,41 @@ On staging the callback checks run only when `E2E_CALLBACK_SECRET` is set to the
 
 ## 4. Fee migration dry run
 
-`functions/scripts/migrateJobFees.js` only runs against the emulator (project `demo-*` or `FIRESTORE_EMULATOR_HOST` set) and defaults to a dry run. It refuses staging and production.
+`functions/scripts/migrateJobFees.js` lists open jobs whose fee fields do not match `salaryKES`.
+
+- **Emulator** (project `demo-*` or `FIRESTORE_EMULATOR_HOST` set): dry run by default, `--apply` writes.
+- **Staging** (`STAGING=true`, project `kazi-staging`): dry run only. `--apply` is refused for any target except the emulator, and the dry-run code path contains no write calls (covered by `functions/test/migrateGuard.test.js`).
+- Production is refused.
+
+Staging needs a service account that can only read Firestore:
+
+```bash
+gcloud iam service-accounts create kazi-migration-viewer --project kazi-staging
+gcloud projects add-iam-policy-binding kazi-staging \
+  --member serviceAccount:kazi-migration-viewer@kazi-staging.iam.gserviceaccount.com \
+  --role roles/datastore.viewer
+gcloud iam service-accounts keys create ~/keys/kazi-staging-viewer.json \
+  --iam-account kazi-migration-viewer@kazi-staging.iam.gserviceaccount.com
+
+STAGING=true GCLOUD_PROJECT=kazi-staging \
+GOOGLE_APPLICATION_CREDENTIALS=$HOME/keys/kazi-staging-viewer.json \
+node functions/scripts/migrateJobFees.js
+```
+
+Before reading, the script checks the key is a `service_account` key and asks Google (`testIamPermissions`) whether it has `datastore.entities.create`, `.update` or `.delete` (refuses if any is granted) and `.get`/`.list` (refuses if missing). If that check cannot run, it refuses. The role name `roles/datastore.viewer` and its permission set are from the Google IAM documentation and were not run against a real project.
+
+Emulator run:
 
 ```bash
 FIRESTORE_EMULATOR_HOST=127.0.0.1:8181 GCLOUD_PROJECT=demo-kazi-e2e node functions/scripts/migrateJobFees.js          # dry run
 FIRESTORE_EMULATOR_HOST=127.0.0.1:8181 GCLOUD_PROJECT=demo-kazi-e2e node functions/scripts/migrateJobFees.js --apply  # emulator only
 ```
 
-Open question: there is no supported way to load a copy of staging data into the emulator (a `gcloud firestore export` is not importable by the emulator). Take a backup before any manual change on staging:
+If the dry run on staging lists jobs, fix them in staging by a deliberate, reviewed step (for example editing the documents in the console); the script will not do it. Take a backup first:
 
 ```bash
 gcloud firestore export gs://<staging-backup-bucket>/$(date +%Y%m%d) --project kazi-staging
 ```
-
-Running the dry run on real staging documents needs either a read-only copy script or a deliberate dry-run-only exception in `backendGuard.js`.
 
 ## 5. After deploying: what to check in the Firebase console (project kazi-staging)
 
