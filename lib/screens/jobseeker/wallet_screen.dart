@@ -6,8 +6,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
+import '../../constants/app_constants.dart';
 import '../../services/payment_service.dart';
 import '../../utils/app_theme.dart';
+import '../../utils/wallet_transaction.dart';
 import '../../utils/widget_builder.dart';
 
 final walletProvider = StreamProvider.autoDispose<Map<String, dynamic>>((ref) {
@@ -31,10 +33,22 @@ const _emptyWallet = <String, dynamic>{
 };
 
 class WalletScreen extends ConsumerWidget {
-  const WalletScreen({super.key});
+  const WalletScreen({
+    super.key,
+    this.role = AppConstants.roleJobseeker,
+    this.transactions,
+  });
+
+  final String role;
+
+  /// Overrides the signed-in user's transaction stream (used by tests).
+  final Stream<List<Map<String, dynamic>>>? transactions;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final isEmployer = role == AppConstants.roleEmployer;
+    final transactionStream =
+        transactions ?? PaymentService.getTransactionHistory();
     final walletAsync = ref.watch(walletProvider);
 
     Future<void> refreshWallet() async {
@@ -48,23 +62,25 @@ class WalletScreen extends ConsumerWidget {
     }
 
     return Scaffold(
-      bottomNavigationBar: Widgets.bottomNav(
-        currentIndex: 2,
-        onTap: (index) {
-          switch (index) {
-            case 0:
-              context.go('/jobseeker/home');
-            case 1:
-              context.go('/jobseeker/applications');
-            case 2:
-              context.go('/jobseeker/wallet');
-            case 3:
-              context.go('/chat');
-            case 4:
-              context.go('/profile');
-          }
-        },
-      ),
+      bottomNavigationBar: isEmployer
+          ? Widgets.employerBottomNav(context)
+          : Widgets.bottomNav(
+              currentIndex: 2,
+              onTap: (index) {
+                switch (index) {
+                  case 0:
+                    context.go('/jobseeker/home');
+                  case 1:
+                    context.go('/jobseeker/applications');
+                  case 2:
+                    context.go('/jobseeker/wallet');
+                  case 3:
+                    context.go('/chat');
+                  case 4:
+                    context.go('/profile');
+                }
+              },
+            ),
       body: walletAsync.when(
         data: (wallet) {
           final balance = (wallet['balanceKES'] as num?)?.toDouble() ?? 0;
@@ -89,6 +105,7 @@ class WalletScreen extends ConsumerWidget {
                       balance: balance,
                       totalEarned: earned,
                       totalWithdrawn: withdrawn,
+                      isEmployer: isEmployer,
                     ),
                   ),
                 ),
@@ -103,8 +120,9 @@ class WalletScreen extends ConsumerWidget {
                     child: Widgets.sectionHeader(
                       context: context,
                       title: 'Manage your money',
-                      subtitle:
-                          'Withdraw earnings or review your payment history.',
+                      subtitle: isEmployer
+                          ? 'Withdraw refunds or review your payment history.'
+                          : 'Withdraw earnings or review your payment history.',
                     ),
                   ),
                 ),
@@ -146,7 +164,10 @@ class WalletScreen extends ConsumerWidget {
                                 useSafeArea: true,
                                 showDragHandle: true,
                                 builder: (_) {
-                                  return const _TransactionHistorySheet();
+                                  return _TransactionHistorySheet(
+                                    transactions: transactionStream,
+                                    isEmployer: isEmployer,
+                                  );
                                 },
                               );
                             },
@@ -176,7 +197,10 @@ class WalletScreen extends ConsumerWidget {
                           useSafeArea: true,
                           showDragHandle: true,
                           builder: (_) {
-                            return const _TransactionHistorySheet();
+                            return _TransactionHistorySheet(
+                              transactions: transactionStream,
+                              isEmployer: isEmployer,
+                            );
                           },
                         );
                       },
@@ -185,7 +209,7 @@ class WalletScreen extends ConsumerWidget {
                 ),
                 SliverToBoxAdapter(
                   child: StreamBuilder<List<Map<String, dynamic>>>(
-                    stream: PaymentService.getTransactionHistory(),
+                    stream: transactionStream,
                     builder: (context, snapshot) {
                       if (snapshot.connectionState == ConnectionState.waiting) {
                         return Padding(
@@ -250,6 +274,7 @@ class WalletScreen extends ConsumerWidget {
                         itemBuilder: (_, index) {
                           return _TransactionTile(
                             transaction: recentTransactions[index],
+                            isEmployer: isEmployer,
                           );
                         },
                       );
@@ -275,11 +300,13 @@ class _WalletHero extends StatelessWidget {
     required this.balance,
     required this.totalEarned,
     required this.totalWithdrawn,
+    this.isEmployer = false,
   });
 
   final double balance;
   final double totalEarned;
   final double totalWithdrawn;
+  final bool isEmployer;
 
   @override
   Widget build(BuildContext context) {
@@ -373,17 +400,19 @@ class _WalletHero extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: AppSpacing.xs),
-                  const Row(
+                  Row(
                     children: [
-                      Icon(
+                      const Icon(
                         Icons.verified_user_outlined,
                         color: Colors.white70,
                         size: 16,
                       ),
-                      SizedBox(width: AppSpacing.xs),
+                      const SizedBox(width: AppSpacing.xs),
                       Text(
-                        'Secure earnings balance',
-                        style: TextStyle(
+                        isEmployer
+                            ? 'Refunds and withdrawable balance'
+                            : 'Secure earnings balance',
+                        style: const TextStyle(
                           color: Colors.white70,
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
@@ -394,13 +423,15 @@ class _WalletHero extends StatelessWidget {
                   const Spacer(),
                   Row(
                     children: [
-                      Expanded(
-                        child: _WalletMetric(
-                          label: 'Total earned',
-                          value: totalEarned,
+                      if (!isEmployer) ...[
+                        Expanded(
+                          child: _WalletMetric(
+                            label: 'Total earned',
+                            value: totalEarned,
+                          ),
                         ),
-                      ),
-                      Container(width: 1, height: 44, color: Colors.white24),
+                        Container(width: 1, height: 44, color: Colors.white24),
+                      ],
                       Expanded(
                         child: _WalletMetric(
                           label: 'Withdrawn',
@@ -514,7 +545,13 @@ class _WalletActionCard extends StatelessWidget {
 }
 
 class _TransactionHistorySheet extends StatelessWidget {
-  const _TransactionHistorySheet();
+  const _TransactionHistorySheet({
+    required this.transactions,
+    required this.isEmployer,
+  });
+
+  final Stream<List<Map<String, dynamic>>> transactions;
+  final bool isEmployer;
 
   @override
   Widget build(BuildContext context) {
@@ -570,7 +607,7 @@ class _TransactionHistorySheet extends StatelessWidget {
           Divider(height: 1, color: scheme.outlineVariant),
           Expanded(
             child: StreamBuilder<List<Map<String, dynamic>>>(
-              stream: PaymentService.getTransactionHistory(),
+              stream: transactions,
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
                   return Widgets.loadingIndicator(
@@ -602,7 +639,10 @@ class _TransactionHistorySheet extends StatelessWidget {
                   separatorBuilder: (_, _) =>
                       const SizedBox(height: AppSpacing.sm),
                   itemBuilder: (_, index) {
-                    return _TransactionTile(transaction: transactions[index]);
+                    return _TransactionTile(
+                      transaction: transactions[index],
+                      isEmployer: isEmployer,
+                    );
                   },
                 );
               },
@@ -864,19 +904,22 @@ class _WithdrawSheetState extends State<_WithdrawSheet> {
 }
 
 class _TransactionTile extends StatelessWidget {
-  const _TransactionTile({required this.transaction});
+  const _TransactionTile({
+    required this.transaction,
+    required this.isEmployer,
+  });
 
   final Map<String, dynamic> transaction;
+  final bool isEmployer;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
 
-    final type = transaction['type'] as String? ?? 'payment';
+    final view = describeWalletTransaction(transaction, isEmployer: isEmployer);
     final amount = (transaction['amount'] as num?)?.toDouble() ?? 0;
-    final isCredit =
-        type == 'job_payment' || type == 'credit' || type == 'earning';
+    final isCredit = view.isCredit;
     final timestamp = transaction['createdAt'] as Timestamp?;
 
     final date = timestamp == null
@@ -901,7 +944,7 @@ class _TransactionTile extends StatelessWidget {
           ),
         ),
         title: Text(
-          transaction['description'] as String? ?? _labelForType(type),
+          view.label,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontWeight: FontWeight.w700),
@@ -919,15 +962,6 @@ class _TransactionTile extends StatelessWidget {
         ),
       ),
     );
-  }
-
-  String _labelForType(String type) {
-    return switch (type) {
-      'withdrawal' => 'M-Pesa withdrawal',
-      'job_payment' => 'Job payment',
-      'escrow' => 'Escrow payment',
-      _ => 'Transaction',
-    };
   }
 }
 

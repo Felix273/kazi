@@ -191,6 +191,10 @@ final GoRouter appRouter = GoRouter(
       builder: (context, state) => const PostJobScreen(),
     ),
     GoRoute(
+      path: '/employer/wallet',
+      builder: (context, state) => const WalletScreen(role: 'employer'),
+    ),
+    GoRoute(
       path: '/employer/job/:jobId',
       builder: (context, state) =>
           EmployerJobDetailScreen(jobId: state.pathParameters['jobId'] ?? ''),
