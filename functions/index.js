@@ -130,15 +130,27 @@ async function declineOtherApplications(jobId, selectedApplicationId) {
     .where('status', 'in', ['pending', 'payment_pending'])
     .get();
   const batch = db.batch();
+  const declined = [];
   for (const document of snapshot.docs) {
     if (document.id !== selectedApplicationId) {
       batch.update(document.ref, {
         status: 'declined',
         declinedAt: FieldValue.serverTimestamp(),
       });
+      declined.push(document.data());
     }
   }
   await batch.commit();
+  await Promise.all(
+    declined.map((application) =>
+      sendNotificationToUser(
+        application.workerId,
+        'Application update',
+        `Another applicant was chosen for ${application.jobTitle || 'the job'}.`,
+        { type: 'application_declined', jobId },
+      ),
+    ),
+  );
 }
 
 async function finalizeHiring({ jobId, applicationId, transactionId, receipt }) {
