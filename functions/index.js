@@ -4,6 +4,7 @@ const axios = require('axios');
 const admin = require('firebase-admin');
 const functions = require('firebase-functions');
 const nodemailer = require('nodemailer');
+const { FieldValue, Timestamp, GeoPoint } = require('firebase-admin/firestore');
 
 admin.initializeApp();
 const db = admin.firestore();
@@ -104,7 +105,7 @@ async function sendNotificationToUser(userId, title, body, data = {}) {
     body,
     data,
     read: false,
-    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    createdAt: FieldValue.serverTimestamp(),
   });
   if (!token) return;
   try {
@@ -132,7 +133,7 @@ async function declineOtherApplications(jobId, selectedApplicationId) {
     if (document.id !== selectedApplicationId) {
       batch.update(document.ref, {
         status: 'declined',
-        declinedAt: admin.firestore.FieldValue.serverTimestamp(),
+        declinedAt: FieldValue.serverTimestamp(),
       });
     }
   }
@@ -163,7 +164,7 @@ async function finalizeHiring({ jobId, applicationId, transactionId, receipt }) 
           status: 'escrowed',
           mpesaReceiptNumber: receipt || paymentSnapshot.data()?.mpesaReceiptNumber || null,
           completedAt: paymentSnapshot.data()?.completedAt ||
-            admin.firestore.FieldValue.serverTimestamp(),
+            FieldValue.serverTimestamp(),
         },
         { merge: true },
       );
@@ -184,20 +185,20 @@ async function finalizeHiring({ jobId, applicationId, transactionId, receipt }) 
       hiredWorkerId: application.workerId,
       hiredWorkerName: application.workerName || 'Worker',
       hiredApplicationId: applicationId,
-      hiredAt: admin.firestore.FieldValue.serverTimestamp(),
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      pendingWorkerId: admin.firestore.FieldValue.delete(),
+      hiredAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+      pendingWorkerId: FieldValue.delete(),
     });
     transaction.update(applicationRef, {
       status: 'accepted',
-      acceptedAt: admin.firestore.FieldValue.serverTimestamp(),
+      acceptedAt: FieldValue.serverTimestamp(),
     });
     transaction.set(
       transactionRef,
       {
         status: 'escrowed',
         mpesaReceiptNumber: receipt || null,
-        completedAt: admin.firestore.FieldValue.serverTimestamp(),
+        completedAt: FieldValue.serverTimestamp(),
       },
       { merge: true },
     );
@@ -212,8 +213,8 @@ async function finalizeHiring({ jobId, applicationId, transactionId, receipt }) 
         employerId: job.employerId,
         workerId: application.workerId,
         participantIds: [job.employerId, application.workerId],
-        createdAt: admin.firestore.FieldValue.serverTimestamp(),
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
       },
       { merge: true },
     );
@@ -249,8 +250,8 @@ async function revertFailedHiring(transactionData, resultDescription) {
       transaction.update(jobRef, {
         status: 'open',
         paymentStatus: 'failed',
-        pendingWorkerId: admin.firestore.FieldValue.delete(),
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        pendingWorkerId: FieldValue.delete(),
+        updatedAt: FieldValue.serverTimestamp(),
       });
     }
     transaction.set(
@@ -263,7 +264,7 @@ async function revertFailedHiring(transactionData, resultDescription) {
       {
         status: 'failed',
         failureReason: resultDescription || 'M-Pesa payment failed.',
-        completedAt: admin.firestore.FieldValue.serverTimestamp(),
+        completedAt: FieldValue.serverTimestamp(),
       },
       { merge: true },
     );
@@ -323,7 +324,7 @@ exports.initiateSTKPush = callable.onCall(async (data, context) => {
       status: 'payment_pending',
       paymentStatus: 'pending',
       pendingWorkerId: workerId,
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
     });
     transaction.update(applicationRef, { status: 'payment_pending' });
     transaction.set(paymentRef, {
@@ -338,7 +339,7 @@ exports.initiateSTKPush = callable.onCall(async (data, context) => {
       platformFee,
       phone,
       status: 'pending',
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      createdAt: FieldValue.serverTimestamp(),
     });
     return { amount, workerEarns, platformFee };
   });
@@ -476,12 +477,12 @@ exports.mockHireApplicant = callable.onCall(async (data, context) => {
       hiredWorkerId: workerId,
       hiredWorkerName: application.workerName || 'Worker',
       hiredApplicationId: applicationId,
-      hiredAt: admin.firestore.FieldValue.serverTimestamp(),
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      hiredAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
     });
     transaction.update(applicationRef, {
       status: 'accepted',
-      acceptedAt: admin.firestore.FieldValue.serverTimestamp(),
+      acceptedAt: FieldValue.serverTimestamp(),
     });
     transaction.set(paymentRef, {
       userId: employerId,
@@ -496,8 +497,8 @@ exports.mockHireApplicant = callable.onCall(async (data, context) => {
       phone,
       status: 'escrowed',
       mpesaReceiptNumber: `DEMO-${Date.now()}`,
-      completedAt: admin.firestore.FieldValue.serverTimestamp(),
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      completedAt: FieldValue.serverTimestamp(),
+      createdAt: FieldValue.serverTimestamp(),
       isDemo: true,
     });
     transaction.set(
@@ -507,8 +508,8 @@ exports.mockHireApplicant = callable.onCall(async (data, context) => {
         employerId,
         workerId,
         participantIds: [employerId, workerId],
-        createdAt: admin.firestore.FieldValue.serverTimestamp(),
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
       },
       { merge: true },
     );
@@ -571,7 +572,7 @@ exports.mpesaCallback = functions.region(REGION).https.onRequest(async (req, res
         {
           status: 'failed',
           failureReason: callback.ResultDesc,
-          completedAt: admin.firestore.FieldValue.serverTimestamp(),
+          completedAt: FieldValue.serverTimestamp(),
         },
         { merge: true },
       );
@@ -644,8 +645,8 @@ exports.recordCheckIn = callable.onCall(async (data, context) => {
       applicationRef,
       {
         status: 'in_progress',
-        checkInTime: admin.firestore.FieldValue.serverTimestamp(),
-        checkInLocation: new admin.firestore.GeoPoint(
+        checkInTime: FieldValue.serverTimestamp(),
+        checkInLocation: new GeoPoint(
           userLocation.latitude,
           userLocation.longitude,
         ),
@@ -654,18 +655,18 @@ exports.recordCheckIn = callable.onCall(async (data, context) => {
     );
     transaction.update(jobRef, {
       workStatus: 'in_progress',
-      checkInTime: admin.firestore.FieldValue.serverTimestamp(),
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      checkInTime: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
     });
     transaction.set(checkinRef, {
       jobId,
       workerId,
       type: 'check_in',
-      location: new admin.firestore.GeoPoint(
+      location: new GeoPoint(
         userLocation.latitude,
         userLocation.longitude,
       ),
-      timestamp: admin.firestore.FieldValue.serverTimestamp(),
+      timestamp: FieldValue.serverTimestamp(),
     });
     return {
       employerId: job.employerId,
@@ -724,7 +725,7 @@ async function releaseJobPayment(jobId, actorId) {
         userId: workerId,
         balanceKES: currentBalance + amount,
         totalEarnedKES: totalEarned + amount,
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
       },
       { merge: true },
     );
@@ -737,18 +738,18 @@ async function releaseJobPayment(jobId, actorId) {
       amount,
       description: `Payment for ${job.title || 'job'}`,
       status: 'completed',
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      createdAt: FieldValue.serverTimestamp(),
     });
     transaction.update(jobRef, {
       status: 'completed',
       workStatus: 'completed',
       paymentStatus: 'released',
-      completedAt: admin.firestore.FieldValue.serverTimestamp(),
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      completedAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
     });
     transaction.set(
       userRef,
-      { totalJobsCompleted: admin.firestore.FieldValue.increment(1) },
+      { totalJobsCompleted: FieldValue.increment(1) },
       { merge: true },
     );
     if (job.hiredApplicationId) {
@@ -756,7 +757,7 @@ async function releaseJobPayment(jobId, actorId) {
         db.collection('applications').doc(job.hiredApplicationId),
         {
           status: 'completed',
-          completedAt: admin.firestore.FieldValue.serverTimestamp(),
+          completedAt: FieldValue.serverTimestamp(),
         },
         { merge: true },
       );
@@ -810,8 +811,8 @@ exports.recordCheckOut = callable.onCall(async (data, context) => {
     jobId,
     workerId,
     type: 'check_out',
-    location: new admin.firestore.GeoPoint(userLocation.latitude, userLocation.longitude),
-    timestamp: admin.firestore.FieldValue.serverTimestamp(),
+    location: new GeoPoint(userLocation.latitude, userLocation.longitude),
+    timestamp: FieldValue.serverTimestamp(),
   });
   const released = await releaseJobPayment(jobId, workerId);
   await sendNotificationToUser(
@@ -883,8 +884,8 @@ exports.initiateB2CPayout = callable.onCall(async (data, context) => {
       {
         userId: workerId,
         balanceKES: balance - amount,
-        pendingWithdrawal: admin.firestore.FieldValue.increment(amount),
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        pendingWithdrawal: FieldValue.increment(amount),
+        updatedAt: FieldValue.serverTimestamp(),
       },
       { merge: true },
     );
@@ -895,9 +896,9 @@ exports.initiateB2CPayout = callable.onCall(async (data, context) => {
       amount,
       phone,
       status: isMockPayments() ? 'completed' : 'processing',
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      createdAt: FieldValue.serverTimestamp(),
       ...(isMockPayments()
-        ? { completedAt: admin.firestore.FieldValue.serverTimestamp() }
+        ? { completedAt: FieldValue.serverTimestamp() }
         : {}),
     });
   });
@@ -905,8 +906,8 @@ exports.initiateB2CPayout = callable.onCall(async (data, context) => {
   if (isMockPayments()) {
     await walletRef.set(
       {
-        pendingWithdrawal: admin.firestore.FieldValue.increment(-amount),
-        totalWithdrawnKES: admin.firestore.FieldValue.increment(amount),
+        pendingWithdrawal: FieldValue.increment(-amount),
+        totalWithdrawnKES: FieldValue.increment(amount),
       },
       { merge: true },
     );
@@ -926,8 +927,8 @@ exports.initiateB2CPayout = callable.onCall(async (data, context) => {
       transaction.set(
         walletRef,
         {
-          balanceKES: admin.firestore.FieldValue.increment(amount),
-          pendingWithdrawal: admin.firestore.FieldValue.increment(-amount),
+          balanceKES: FieldValue.increment(amount),
+          pendingWithdrawal: FieldValue.increment(-amount),
         },
         { merge: true },
       );
@@ -977,8 +978,8 @@ exports.initiateB2CPayout = callable.onCall(async (data, context) => {
       transaction.set(
         walletRef,
         {
-          balanceKES: admin.firestore.FieldValue.increment(amount),
-          pendingWithdrawal: admin.firestore.FieldValue.increment(-amount),
+          balanceKES: FieldValue.increment(amount),
+          pendingWithdrawal: FieldValue.increment(-amount),
         },
         { merge: true },
       );
@@ -1013,16 +1014,16 @@ async function completeB2C(req, isTimeout) {
     transaction.update(payoutRef, {
       status: success ? 'completed' : 'failed',
       resultDescription: body.ResultDesc || (isTimeout ? 'Timed out' : 'Failed'),
-      completedAt: admin.firestore.FieldValue.serverTimestamp(),
+      completedAt: FieldValue.serverTimestamp(),
     });
     transaction.set(
       db.collection('wallets').doc(payout.workerId),
       {
-        pendingWithdrawal: admin.firestore.FieldValue.increment(-payout.amount),
+        pendingWithdrawal: FieldValue.increment(-payout.amount),
         ...(success
-          ? { totalWithdrawnKES: admin.firestore.FieldValue.increment(payout.amount) }
-          : { balanceKES: admin.firestore.FieldValue.increment(payout.amount) }),
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          ? { totalWithdrawnKES: FieldValue.increment(payout.amount) }
+          : { balanceKES: FieldValue.increment(payout.amount) }),
+        updatedAt: FieldValue.serverTimestamp(),
       },
       { merge: true },
     );
@@ -1057,10 +1058,10 @@ async function finalizeBoost(payment, receipt) {
     transaction.update(db.collection('jobs').doc(payment.jobId), {
       isBoosted: true,
       boostTier: payment.tier,
-      boostExpiresAt: admin.firestore.Timestamp.fromDate(
+      boostExpiresAt: Timestamp.fromDate(
         new Date(Date.now() + tierConfig.milliseconds),
       ),
-      boostedAt: admin.firestore.FieldValue.serverTimestamp(),
+      boostedAt: FieldValue.serverTimestamp(),
       boostAmountKES: payment.amount,
     });
     transaction.set(
@@ -1068,7 +1069,7 @@ async function finalizeBoost(payment, receipt) {
       {
         status: 'completed',
         mpesaReceiptNumber: receipt || null,
-        completedAt: admin.firestore.FieldValue.serverTimestamp(),
+        completedAt: FieldValue.serverTimestamp(),
       },
       { merge: true },
     );
@@ -1135,7 +1136,7 @@ exports.initiateBoostPayment = callable.onCall(async (data, context) => {
     amount: config.amount,
     phone,
     status: 'pending',
-    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    createdAt: FieldValue.serverTimestamp(),
   };
   await paymentRef.set(payment);
 
@@ -1240,7 +1241,7 @@ exports.alertAdmin = callable.onCall(async (data, context) => {
     jobId: data?.jobId || null,
     disputeId: data?.disputeId || null,
     status: 'open',
-    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    createdAt: FieldValue.serverTimestamp(),
   });
   return { alertId: alertRef.id };
 });
@@ -1331,9 +1332,9 @@ exports.reviewUserVerification = callable.onCall(async (data, context) => {
     {
       status: newStatus,
       reviewedBy: context.auth.uid,
-      reviewedAt: admin.firestore.FieldValue.serverTimestamp(),
+      reviewedAt: FieldValue.serverTimestamp(),
       ...(rejectionReason ? { rejectionReason } : {}),
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
     },
     { merge: true },
   );
@@ -1341,7 +1342,7 @@ exports.reviewUserVerification = callable.onCall(async (data, context) => {
   const userRef = db.collection('users').doc(userId);
   batch.update(userRef, {
     verificationStatus: newStatus,
-    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp(),
   });
 
   await batch.commit();
@@ -1442,19 +1443,19 @@ exports.fileDispute = callable.onCall(async (data, context) => {
       photoUrls: Array.isArray(photoUrls) ? photoUrls.slice(0, 3) : [],
       status: 'open',
       resolution: '',
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
     });
     if (job.paymentStatus === 'escrowed') {
       transaction.update(jobSnapshot.ref, {
         paymentStatus: 'frozen',
         disputeStatus: 'open',
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
       });
     } else {
       transaction.update(jobSnapshot.ref, {
         disputeStatus: 'open',
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
       });
     }
   });
@@ -1488,7 +1489,7 @@ exports.fileDispute = callable.onCall(async (data, context) => {
       jobId,
       disputeId: disputeRef.id,
       status: 'open',
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      createdAt: FieldValue.serverTimestamp(),
     }),
   ]);
   return { disputeId: disputeRef.id, status: 'open' };
@@ -1516,14 +1517,14 @@ exports.resolveDispute = callable.onCall(async (data, context) => {
     status: 'resolved',
     resolution,
     resolvedBy: context.auth.uid,
-    resolvedAt: admin.firestore.FieldValue.serverTimestamp(),
-    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    resolvedAt: FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp(),
   });
   await db.collection('jobs').doc(dispute.jobId).set(
     {
       disputeStatus: 'resolved',
       ...(releasePayment ? { paymentStatus: 'escrowed' } : {}),
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
     },
     { merge: true },
   );
@@ -1642,7 +1643,7 @@ exports.sendEmailOtp = callable(async (data, context) => {
     purpose: safePurpose,
     attempts: 0,
     expiresAt,
-    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    createdAt: FieldValue.serverTimestamp(),
   });
 
   try {
@@ -1718,7 +1719,7 @@ exports.verifyEmailOtp = callable(async (data, context) => {
   }
   if (String(record.code) !== code) {
     await db.collection('emailOtps').doc(docId).update({
-      attempts: admin.firestore.FieldValue.increment(1),
+      attempts: FieldValue.increment(1),
     });
     throw new functions.https.HttpsError(
       'invalid-argument',
