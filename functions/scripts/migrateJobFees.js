@@ -3,6 +3,16 @@
 // One-off: set fee fields on open jobs to match salaryKES. Emulator only; dry-run unless --apply.
 // Usage: FIRESTORE_EMULATOR_HOST=127.0.0.1:8181 GCLOUD_PROJECT=demo-kazi-e2e node scripts/migrateJobFees.js [--apply]
 
+const { resolveTarget } = require('./backendGuard');
+
+let target;
+try {
+  target = resolveTarget(process.env);
+} catch (error) {
+  console.error(error.message);
+  process.exit(1);
+}
+
 const admin = require('firebase-admin');
 const { computeFees } = require('../feeConfig');
 
@@ -10,12 +20,8 @@ const FEE_FIELDS = ['employerPaysKES', 'workerEarnsKES', 'platformFeeKES'];
 const TOLERANCE = 0.01;
 
 async function main() {
-  if (!process.env.FIRESTORE_EMULATOR_HOST) {
-    console.error('Refusing to run: FIRESTORE_EMULATOR_HOST is not set (emulator only).');
-    process.exit(1);
-  }
   const apply = process.argv.includes('--apply');
-  admin.initializeApp({ projectId: process.env.GCLOUD_PROJECT || 'demo-kazi-e2e' });
+  admin.initializeApp({ projectId: target.projectId });
   const db = admin.firestore();
 
   const snapshot = await db.collection('jobs').where('status', '==', 'open').get();
