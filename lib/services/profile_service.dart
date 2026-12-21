@@ -20,7 +20,10 @@ class ProfileService {
   }
 
   static Future<UserModel?> getUserById(String userId) async {
-    final document = await _firestore.collection('users').doc(userId).get();
+    final collection = userId == _auth.currentUser?.uid
+        ? 'users'
+        : 'publicProfiles';
+    final document = await _firestore.collection(collection).doc(userId).get();
     final data = document.data();
     return data == null ? null : UserModel.fromMap(data, document.id);
   }

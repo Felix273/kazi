@@ -173,6 +173,8 @@ class _OtpScreenState extends State<OtpScreen> {
         'This verification code has expired. Request a new one.',
       'network-request-failed' =>
         'A network error occurred. Check your connection and try again.',
+      'unknown' when error.message?.contains('17020') == true =>
+        'A network error occurred while requesting the SMS. Check your connection and try again.',
       'too-many-requests' =>
         'Too many verification attempts. Wait and try again.',
       'quota-exceeded' =>

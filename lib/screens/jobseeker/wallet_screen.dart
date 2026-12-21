@@ -739,15 +739,18 @@ class _WithdrawSheetState extends State<_WithdrawSheet> {
           backgroundColor: AppTheme.success,
         ),
       );
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
 
       setState(() => _submitting = false);
 
+      final message = error.toString().replaceFirst('Bad state: ', '').trim();
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+        SnackBar(
           content: Text(
-            'The withdrawal could not be completed. Please try again.',
+            message.isEmpty
+                ? 'The withdrawal could not be completed. Please try again.'
+                : message,
           ),
         ),
       );

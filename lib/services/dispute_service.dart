@@ -6,7 +6,7 @@ class DisputeService {
   static final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   static final FirebaseAuth _auth = FirebaseAuth.instance;
   static final FirebaseFunctions _functions = FirebaseFunctions.instanceFor(
-    region: 'africa-south1',
+    region: 'europe-west1',
   );
 
   static Future<String> fileDispute({

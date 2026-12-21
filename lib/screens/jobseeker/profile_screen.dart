@@ -59,7 +59,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
 
     return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
       stream: FirebaseFirestore.instance
-          .collection('users')
+          .collection(_isCurrentUser ? 'users' : 'publicProfiles')
           .doc(profileId)
           .snapshots(),
       builder: (context, snapshot) {
@@ -101,7 +101,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
           body: RefreshIndicator(
             onRefresh: () async {
               await FirebaseFirestore.instance
-                  .collection('users')
+                  .collection(_isCurrentUser ? 'users' : 'publicProfiles')
                   .doc(profileId)
                   .get(const GetOptions(source: Source.server));
             },

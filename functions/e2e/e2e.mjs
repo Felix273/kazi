@@ -293,7 +293,8 @@ async function apply(w, jobId, jobTitle, employerId, applicantCountBefore) {
   expectOk(S, 'create employer2 profile', await commit(E2.token, [set(`users/${E2.uid}`, userData('employer', 'TEST Employer 2', '+254700000002'))]));
   expectOk(S, 'create worker profile', await commit(W.token, [set(`users/${W.uid}`, userData('jobseeker', 'TEST Worker', '+254700000003'))]));
   expectOk(S, 'create worker2 profile', await commit(W2.token, [set(`users/${W2.uid}`, userData('jobseeker', 'TEST Worker 2', '+254700000004'))]));
-  expectDeny(S, 'self-escalate: user sets isVerified=true on create', await commit((await signUp('x1@test.local')).token, [set(`users/zzz`, userData('jobseeker', 'X', '1'))]));
+  const x1 = await signUp('x1@test.local');
+  expectDeny(S, 'self-escalate: user sets isVerified=true on create', await commit(x1.token, [set(`users/${x1.uid}`, { ...userData('jobseeker', 'X', '1'), isVerified: true })]));
 
   // ---- Stage 1: create job
   const C = '1 Create job';

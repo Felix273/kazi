@@ -21,6 +21,7 @@ interface UserItem {
 export default function UserManagementPage() {
   const [users, setUsers] = useState<UserItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [processingId, setProcessingId] = useState<string | null>(null);
@@ -35,36 +36,15 @@ export default function UserManagementPage() {
           ...doc.data(),
         }));
         setUsers(list);
+        setError(null);
         setLoading(false);
       },
-      () => {
-        // Fallback mock data if Firestore connection is empty
-        setUsers([
-          {
-            id: "user_001",
-            name: "John Kamau",
-            phone: "+254712345678",
-            email: "john.kamau@example.com",
-            role: "jobseeker",
-            verificationStatus: "pending",
-            isVerified: false,
-            averageRating: 4.8,
-            totalJobsCompleted: 12,
-          },
-          {
-            id: "user_002",
-            name: "Mary Wambui",
-            phone: "+254722987654",
-            email: "mary.wambui@example.com",
-            role: "employer",
-            verificationStatus: "verified",
-            isVerified: true,
-            averageRating: 5.0,
-            totalJobsCompleted: 4,
-          },
-        ]);
+      (queryError) => {
+        console.error('Failed to load users from Firestore:', queryError);
+        setError('Live user data could not be loaded from the backend.');
+        setUsers([]);
         setLoading(false);
-      }
+      },
     );
 
     return () => unsubscribe();
@@ -167,6 +147,8 @@ export default function UserManagementPage() {
       <div className="bg-white rounded-xl border border-gray-100 shadow-sm overflow-hidden">
         {loading ? (
           <div className="p-12 text-center text-gray-400 text-sm">Loading users...</div>
+        ) : error ? (
+          <div className="p-12 text-center text-amber-700 text-sm bg-amber-50">{error}</div>
         ) : filteredUsers.length === 0 ? (
           <div className="p-12 text-center text-gray-400 text-sm">No users match your criteria.</div>
         ) : (

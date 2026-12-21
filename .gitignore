@@ -63,9 +63,15 @@ keys/
 *.pfx
 
 # Firebase Functions environment files
+functions/.env
 functions/.env.*
 !functions/.env.example
 functions/.secret.*
+
+# Local SDK/tooling artifacts that should never be committed
+google-cloud-sdk/
+google-cloud-cli-linux-x86_64.tar.gz
+
 .firebase/
 **/.dart_tool/
 **/build/

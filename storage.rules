@@ -6,7 +6,9 @@ service firebase.storage {
     }
 
     match /disputes/{jobId}/{userId}/{fileName} {
-      allow read: if signedIn() && request.auth.uid == userId;
+      allow read: if signedIn() && (
+        request.auth.uid == userId || request.auth.token.admin == true
+      );
       allow create: if signedIn()
         && request.auth.uid == userId
         && request.resource.size < 5 * 1024 * 1024

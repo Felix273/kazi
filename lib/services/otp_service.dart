@@ -1,19 +1,21 @@
 import 'package:cloud_functions/cloud_functions.dart';
 
 class OtpService {
+  static final FirebaseFunctions _functions = FirebaseFunctions.instanceFor(
+    region: 'europe-west1',
+  );
+
   static Future<void> sendEmailOtp({
     required String email,
     String purpose = 'login',
     String? name,
   }) async {
     try {
-      await FirebaseFunctions.instance
-          .httpsCallable('sendEmailOtp')
-          .call({
-            'email': email,
-            'purpose': purpose,
-            if (name != null && name.isNotEmpty) 'name': name,
-          });
+      await _functions.httpsCallable('sendEmailOtp').call({
+        'email': email,
+        'purpose': purpose,
+        if (name != null && name.isNotEmpty) 'name': name,
+      });
     } on FirebaseFunctionsException catch (error) {
       throw _mapError(error);
     }
@@ -25,7 +27,7 @@ class OtpService {
     String purpose = 'login',
   }) async {
     try {
-      final result = await FirebaseFunctions.instance
+      final result = await _functions
           .httpsCallable('verifyEmailOtp')
           .call({'email': email, 'code': code, 'purpose': purpose});
       final data = result.data;

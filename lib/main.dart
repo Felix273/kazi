@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
@@ -59,10 +60,25 @@ Future<void> main() async {
     await initializeFirebase();
     FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
 
-    if (kDebugMode) {
-      FirebaseFunctions.instanceFor(region: 'africa-south1')
-          .useFunctionsEmulator('127.0.0.1', 5002);
-      FirebaseFirestore.instance.useFirestoreEmulator('127.0.0.1', 8181);
+    const useFirebaseEmulators = bool.fromEnvironment(
+      'KAZI_USE_FIREBASE_EMULATORS',
+      defaultValue: false,
+    );
+
+    if (kDebugMode && useFirebaseEmulators) {
+      const emulatorHost = String.fromEnvironment(
+        'KAZI_EMULATOR_HOST',
+        defaultValue: '127.0.0.1',
+      );
+      await FirebaseAuth.instance.useAuthEmulator(emulatorHost, 9099);
+      FirebaseFunctions.instanceFor(
+        region: 'europe-west1',
+      ).useFunctionsEmulator(emulatorHost, 5002, automaticHostMapping: false);
+      FirebaseFirestore.instance.useFirestoreEmulator(
+        emulatorHost,
+        8181,
+        automaticHostMapping: false,
+      );
     }
 
     FlutterError.onError = FirebaseCrashlytics.instance.recordFlutterFatalError;
@@ -325,7 +341,9 @@ class KaziApp extends ConsumerWidget {
       },
       routerConfig: appRouter,
       builder: (context, child) => BackendBanner(
-        projectId: Firebase.app().options.projectId,
+        projectId: Firebase.apps.isNotEmpty
+            ? Firebase.app().options.projectId
+            : '',
         usingEmulator: const bool.fromEnvironment(
           'KAZI_USE_FIREBASE_EMULATORS',
         ),

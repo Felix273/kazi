@@ -12,7 +12,20 @@
           "package_name": "com.kazi.app"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "640570782099-jsdpsod6tvf0crl00shcfmejhcfiu8nh.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.kazi.app",
+            "certificate_hash": "31c839285052d78a90ba3d8e0e1255a361c4bab2"
+          }
+        },
+        {
+          "client_id": "640570782099-jtd0co38ofpvlam683jh0t42jsd3nk2b.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
           "current_key": "AIzaSyDXsMuTMQptZav2U46QKVJhuTn4xsGh46M"
@@ -20,7 +33,19 @@
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "640570782099-jtd0co38ofpvlam683jh0t42jsd3nk2b.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "640570782099-ldborg6qmk5nsj3eb298mjfa9b80pqdk.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "kazi"
+              }
+            }
+          ]
         }
       }
     }

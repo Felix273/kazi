@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 
@@ -261,8 +262,26 @@ class AuthService {
         message: 'No user is currently signed in.',
       );
     }
-    await _firestore.collection('users').doc(user.uid).delete();
-    await user.delete();
+    try {
+      await NotificationService.deleteToken();
+    } catch (_) {
+      // Best-effort token cleanup before server-side account deletion.
+    }
+    try {
+      await FirebaseFunctions.instanceFor(region: 'europe-west1')
+          .httpsCallable('deleteAccount')
+          .call();
+    } on FirebaseFunctionsException catch (error) {
+      throw FirebaseAuthException(
+        code: error.code,
+        message: error.message ?? 'Could not delete your account.',
+      );
+    }
+    try {
+      await _auth.signOut();
+    } catch (_) {
+      // Account is already deleted server-side.
+    }
     await SessionService.clear();
   }
 

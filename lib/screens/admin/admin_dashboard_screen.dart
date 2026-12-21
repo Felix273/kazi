@@ -184,6 +184,19 @@ class _AdminOverviewTabState extends State<_AdminOverviewTab> {
               if (snapshot.connectionState == ConnectionState.waiting) {
                 return const Center(child: CircularProgressIndicator());
               }
+              if (snapshot.hasError) {
+                return Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(AppSpacing.lg),
+                    child: Text(
+                      'Failed to load alerts: ${snapshot.error}',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: scheme.error,
+                      ),
+                    ),
+                  ),
+                );
+              }
               final alerts = snapshot.data ?? [];
               if (alerts.isEmpty) {
                 return Card(

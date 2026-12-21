@@ -29,6 +29,7 @@ interface DisputeItem {
 export default function DisputeCenterPage() {
   const [disputes, setDisputes] = useState<DisputeItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [outcomes, setOutcomes] = useState<Record<string, DisputeOutcome>>({});
@@ -43,26 +44,15 @@ export default function DisputeCenterPage() {
           ...doc.data(),
         }));
         setDisputes(list);
+        setError(null);
         setLoading(false);
       },
-      () => {
-        // Mock fallback data
-        setDisputes([
-          {
-            id: "dispute_001",
-            jobId: "job_001",
-            applicationId: "job_001_worker_123",
-            reporterId: "employer_456",
-            reportedId: "worker_123",
-            reason: "incomplete_work",
-            reasonLabel: "Incomplete Job Execution",
-            description: "Worker left plumbing pipes unfinished without proper sealing.",
-            photoUrls: [],
-            status: "open",
-          },
-        ]);
+      (queryError) => {
+        console.error('Failed to load disputes from Firestore:', queryError);
+        setError('Live dispute data could not be loaded from the backend.');
+        setDisputes([]);
         setLoading(false);
-      }
+      },
     );
 
     return () => unsubscribe();
@@ -99,6 +89,10 @@ export default function DisputeCenterPage() {
         {loading ? (
           <div className="p-12 text-center text-gray-400 bg-white rounded-xl border border-gray-100 text-sm">
             Loading dispute queue...
+          </div>
+        ) : error ? (
+          <div className="p-12 text-center text-amber-700 bg-amber-50 rounded-xl border border-amber-200 text-sm">
+            {error}
           </div>
         ) : disputes.length === 0 ? (
           <div className="p-12 text-center text-gray-400 bg-white rounded-xl border border-gray-100 text-sm">
@@ -182,6 +176,17 @@ export default function DisputeCenterPage() {
                           }
                         />
                         <span>Refund employer</span>
+                      </label>
+                      <label className="flex items-center space-x-2 cursor-pointer">
+                        <input
+                          type="radio"
+                          name={`outcome-${dispute.id}`}
+                          checked={outcomes[dispute.id] === "dismiss"}
+                          onChange={() =>
+                            setOutcomes((current) => ({ ...current, [dispute.id]: "dismiss" }))
+                          }
+                        />
+                        <span>Dismiss (no escrow)</span>
                       </label>
                     </fieldset>
 

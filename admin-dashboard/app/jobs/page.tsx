@@ -23,6 +23,7 @@ interface JobItem {
 export default function JobsPage() {
   const [jobs, setJobs] = useState<JobItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
 
@@ -36,40 +37,15 @@ export default function JobsPage() {
           ...doc.data(),
         }));
         setJobs(list);
+        setError(null);
         setLoading(false);
       },
-      () => {
-        // Mock fallback data
-        setJobs([
-          {
-            id: "job_001",
-            title: "Plumbing Repair & Pipe Replacement",
-            category: "Plumbing",
-            employerName: "Kileleshwa Estates",
-            salaryKES: 3500,
-            employerPaysKES: 3850,
-            workerEarnsKES: 3325,
-            platformFeeKES: 525,
-            status: "hired",
-            paymentStatus: "escrowed",
-            neighborhood: "Kileleshwa",
-          },
-          {
-            id: "job_002",
-            title: "House Deep Cleaning (3 Bedrooms)",
-            category: "Cleaning",
-            employerName: "Jane Doe",
-            salaryKES: 2500,
-            employerPaysKES: 2750,
-            workerEarnsKES: 2375,
-            platformFeeKES: 375,
-            status: "open",
-            paymentStatus: "not_started",
-            neighborhood: "Westlands",
-          },
-        ]);
+      (queryError) => {
+        console.error('Failed to load jobs from Firestore:', queryError);
+        setError('Live job data could not be loaded from the backend.');
+        setJobs([]);
         setLoading(false);
-      }
+      },
     );
 
     return () => unsubscribe();
@@ -147,6 +123,8 @@ export default function JobsPage() {
       <div className="bg-white rounded-xl border border-gray-100 shadow-sm overflow-hidden">
         {loading ? (
           <div className="p-12 text-center text-gray-400 text-sm">Loading job records...</div>
+        ) : error ? (
+          <div className="p-12 text-center text-amber-700 text-sm bg-amber-50">{error}</div>
         ) : filteredJobs.length === 0 ? (
           <div className="p-12 text-center text-gray-400 text-sm">No jobs match your search.</div>
         ) : (

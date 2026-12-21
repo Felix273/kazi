@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
-import 'package:firebase_core/firebase_core.dart';
 import 'package:go_router/go_router.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+
+import '../config/firebase_env.dart';
+import 'session_service.dart';
 
 // Global navigator key for notification routing
 final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>(
@@ -13,7 +15,7 @@ final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>(
 // Background message handler (must be top-level function)
 @pragma('vm:entry-point')
 Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
-  await Firebase.initializeApp();
+  await initializeFirebase();
   debugPrint('Handling background message: ${message.messageId}');
 }
 
@@ -109,38 +111,40 @@ class NotificationService {
   }
 
   // Navigate based on notification data
-  static void _handleNotificationNavigation(RemoteMessage message) {
+  static Future<void> _handleNotificationNavigation(
+    RemoteMessage message,
+  ) async {
     final data = message.data;
     final type = data['type'] as String?;
 
     debugPrint('Navigating for notification type: $type');
 
+    final role = await SessionService.role;
+    final home = SessionService.homeForRole(role ?? 'jobseeker');
     final context = rootNavigatorKey.currentContext;
-    if (context == null) return;
+    if (context == null || !context.mounted) return;
 
     switch (type) {
       case 'checkin':
       case 'job_completed':
+      case 'rating_prompt':
+        context.go(home);
+        break;
       case 'KAZI_HIRED':
       case 'KAZI_PAYMENT':
+      case 'KAZI_NEW_JOB':
         context.go('/jobseeker/home');
         break;
       case 'chat_message':
         final chatId = data['chatId'] as String?;
         context.go(chatId == null ? '/chat' : '/chat/$chatId');
         break;
-      case 'rating_prompt':
-        context.go('/jobseeker/home');
-        break;
       case 'dispute_filed':
       case 'new_dispute':
-        context.go('/settings');
-        break;
-      case 'KAZI_NEW_JOB':
-        context.go('/jobseeker/home');
+        context.go(home);
         break;
       default:
-        context.go('/jobseeker/home');
+        context.go(home);
         break;
     }
   }

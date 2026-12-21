@@ -59,11 +59,17 @@ class _ViewApplicantsScreenState extends State<ViewApplicantsScreen> {
 
         return Scaffold(
           body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-            stream: FirebaseFirestore.instance
-                .collection('applications')
-                .where('jobId', isEqualTo: widget.jobId)
-                .orderBy('appliedAt', descending: false)
-                .snapshots(),
+            stream: FirebaseAuth.instance.currentUser?.uid == null
+                ? const Stream.empty()
+                : FirebaseFirestore.instance
+                      .collection('applications')
+                      .where('jobId', isEqualTo: widget.jobId)
+                      .where(
+                        'employerId',
+                        isEqualTo: FirebaseAuth.instance.currentUser!.uid,
+                      )
+                      .orderBy('appliedAt', descending: false)
+                      .snapshots(),
             builder: (context, applicationSnapshot) {
               if (applicationSnapshot.connectionState ==
                   ConnectionState.waiting) {
@@ -251,7 +257,7 @@ class _ViewApplicantsScreenState extends State<ViewApplicantsScreen> {
                     const SizedBox(width: AppSpacing.sm),
                     Expanded(
                       child: Text(
-                        'Demo mode: no real money will be charged.',
+                        'Test mode completes immediately when MPESA_MOCK is enabled.',
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: scheme.onTertiaryContainer,
                           fontWeight: FontWeight.w600,
@@ -263,7 +269,7 @@ class _ViewApplicantsScreenState extends State<ViewApplicantsScreen> {
               ),
               const SizedBox(height: AppSpacing.md),
               Text(
-                'Confirming will simulate the M-Pesa payment, mark the applicant as hired, and escrow the funds.',
+                'Confirming will start an M-Pesa payment and hire the applicant after payment succeeds.',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodyMedium?.copyWith(
                   color: scheme.onSurfaceVariant,
@@ -301,7 +307,7 @@ class _ViewApplicantsScreenState extends State<ViewApplicantsScreen> {
               ),
               const SizedBox(height: AppSpacing.md),
               Text(
-                'The applicant will be hired after the demo payment is confirmed.',
+                'The applicant will be hired after the payment is confirmed.',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: scheme.onSurfaceVariant,
@@ -320,8 +326,8 @@ class _ViewApplicantsScreenState extends State<ViewApplicantsScreen> {
               onPressed: () {
                 Navigator.pop(dialogContext, true);
               },
-              icon: const Icon(Icons.science_outlined),
-              label: const Text('Simulate hire'),
+              icon: const Icon(Icons.payments_outlined),
+              label: const Text('Pay and hire'),
             ),
           ],
         );
@@ -356,7 +362,7 @@ class _ViewApplicantsScreenState extends State<ViewApplicantsScreen> {
         throw StateError('Add your M-Pesa phone number to your profile first.');
       }
 
-      final result = await PaymentService.mockHireApplicant(
+      final result = await PaymentService.hireApplicant(
         jobId: widget.jobId,
         applicationId: applicationId,
         workerId: applicantId,
@@ -365,20 +371,21 @@ class _ViewApplicantsScreenState extends State<ViewApplicantsScreen> {
 
       if (!mounted) return;
 
-      final mockCompleted = result['status'] == 'mock_completed';
+      final status = result['status'] as String? ?? 'pending';
+      final completed = status == 'mock_completed';
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            mockCompleted
-                ? 'Demo hire complete. Funds are escrowed.'
-                : 'Demo payment could not be completed.',
+            completed
+                ? 'Test payment complete. Funds are escrowed.'
+                : 'M-Pesa payment prompt sent. Complete it on your phone.',
           ),
           backgroundColor: AppTheme.success,
         ),
       );
 
-      if (mockCompleted) {
+      if (completed || status == 'pending') {
         Navigator.pop(context, true);
       }
     } catch (error) {

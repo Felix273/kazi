@@ -411,7 +411,10 @@ class _ChatTile extends StatelessWidget {
 
   Future<_ChatPreviewData> _loadPreview(String otherUserId) async {
     final results = await Future.wait<Object?>([
-      FirebaseFirestore.instance.collection('users').doc(otherUserId).get(),
+      FirebaseFirestore.instance
+          .collection('publicProfiles')
+          .doc(otherUserId)
+          .get(),
       ChatService.getLastMessage(chat.id),
       ChatService.getUnreadCount(chat.id, currentUserId),
     ]);

@@ -282,7 +282,7 @@ class _BoostScreenState extends ConsumerState<BoostScreen> {
     setState(() => _isBoosting = true);
 
     try {
-      await BoostService.boostJob(
+      final result = await BoostService.boostJob(
         jobId: widget.jobId,
         tier: tier.label,
         amount: tier.price,
@@ -290,20 +290,29 @@ class _BoostScreenState extends ConsumerState<BoostScreen> {
 
       if (!mounted) return;
 
+      final status = result['status'] as String? ?? 'pending';
+      final completed = status == 'mock_completed';
+
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('${tier.label} boost activated for ${tier.duration}.'),
+          content: Text(
+            completed
+                ? '${tier.label} boost activated for ${tier.duration}.'
+                : 'M-Pesa payment prompt sent. Complete it on your phone to activate the ${tier.label} boost.',
+          ),
           backgroundColor: AppTheme.success,
         ),
       );
 
-      Navigator.pop(context, true);
-    } catch (_) {
+      Navigator.pop(context, completed);
+    } catch (error) {
       if (!mounted) return;
 
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('The job could not be boosted. Please try again.'),
+        SnackBar(
+          content: Text(
+            error.toString().replaceFirst('Bad state: ', ''),
+          ),
         ),
       );
     } finally {

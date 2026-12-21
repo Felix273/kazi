@@ -25,5 +25,5 @@ const firebaseConfig = stagingFirebaseConfig({
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const db = getFirestore(app);
-export const functions = getFunctions(app, "africa-south1");
+export const functions = getFunctions(app, "europe-west1");
 export default app;

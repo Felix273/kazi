@@ -2,7 +2,41 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --kazi-bg: #f3f7f2;
+  --kazi-surface: #ffffff;
+  --kazi-surface-alt: #f8faf9;
+  --kazi-border: rgba(15, 23, 42, 0.08);
+  --kazi-text: #0f172a;
+  --kazi-text-soft: #475569;
+  --kazi-primary: #16a34a;
+  --kazi-primary-strong: #15803d;
+  --kazi-primary-soft: #dcfce7;
+  --kazi-sidebar: #0b1220;
+  --kazi-sidebar-soft: #111c2f;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
 body {
-  background-color: #f9fafb;
-  color: #111827;
+  margin: 0;
+  min-height: 100vh;
+  background:
+    radial-gradient(circle at top left, rgba(22, 163, 74, 0.12), transparent 26%),
+    linear-gradient(180deg, #f7faf7 0%, var(--kazi-bg) 100%);
+  color: var(--kazi-text);
+  font-family: Arial, Helvetica, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
 }

@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('crypto');
 const axios = require('axios');
 const admin = require('firebase-admin');
 const functions = require('firebase-functions');
@@ -22,7 +23,7 @@ admin.initializeApp();
 const db = admin.firestore();
 const messaging = admin.messaging();
 
-const REGION = 'africa-south1';
+const REGION = 'europe-west1';
 const callable = functions.region(REGION).https;
 
 // Appended to the URLs we give Daraja; callbacks without it are rejected.
@@ -517,6 +518,12 @@ exports.initiateSTKPush = withDarajaSecrets.https.onCall(async (data, context) =
 });
 
 exports.mockHireApplicant = callable.onCall(async (data, context) => {
+  if (!isMockPayments()) {
+    throw new functions.https.HttpsError(
+      'failed-precondition',
+      'Demo payments are disabled outside the local test environment.',
+    );
+  }
   const employerId = requireAuth(context);
   const { jobId, applicationId, workerId } = data || {};
   if (!jobId || !applicationId || !workerId) {
@@ -923,17 +930,27 @@ function releaseTxn(
       status: 'completed',
       createdAt: FieldValue.serverTimestamp(),
     });
-    transaction.set(db.collection('transactions').doc(`platform_fee_${jobId}`), {
-      userId: 'platform',
-      employerId: job.employerId,
-      workerId,
-      jobId,
-      type: 'platform_fee',
-      amount: platformFee,
-      description: `Platform fee for ${job.title || 'job'}`,
-      status: 'completed',
-      createdAt: FieldValue.serverTimestamp(),
-    });
+    transaction.set(
+      db.collection('transactions').doc(`platform_fee_${jobId}`),
+      {
+        userId: 'platform',
+        employerId: job.employerId,
+        workerId,
+        jobId,
+        type: 'platform_fee',
+        amount: platformFee,
+        description: `Platform fee for ${job.title || 'job'}`,
+        status: 'completed',
+        createdAt: FieldValue.serverTimestamp(),
+      },
+    );
+    if (job.escrowTransactionId) {
+      transaction.set(
+        db.collection('transactions').doc(job.escrowTransactionId),
+        { status: 'released', releasedAt: FieldValue.serverTimestamp() },
+        { merge: true },
+      );
+    }
     transaction.update(jobRef, {
       status: 'completed',
       workStatus: 'completed',
@@ -1220,15 +1237,16 @@ exports.processJobPayment = callable.onCall(async (data, context) => {
 
 exports.initiateB2CPayout = withB2cSecrets.https.onCall(async (data, context) => {
   const workerId = requireAuth(context);
-  const amount = Math.round(Number(data?.amount || 0));
+  const amount = Math.round(Number(data?.amount));
   const phone = normalizePhone(data?.phone);
-  if (amount < 50) {
+  if (!Number.isFinite(amount) || amount < 50) {
     throw new functions.https.HttpsError(
       'invalid-argument',
       'Minimum withdrawal is KES 50.',
     );
   }
 
+  const mock = isMockPayments();
   const walletRef = db.collection('wallets').doc(workerId);
   const payoutRef = db.collection('transactions').doc();
   await db.runTransaction(async (transaction) => {
@@ -1245,7 +1263,9 @@ exports.initiateB2CPayout = withB2cSecrets.https.onCall(async (data, context) =>
       {
         userId: workerId,
         balanceKES: balance - amount,
-        pendingWithdrawal: FieldValue.increment(amount),
+        ...(mock
+          ? { totalWithdrawnKES: FieldValue.increment(amount) }
+          : { pendingWithdrawal: FieldValue.increment(amount) }),
         updatedAt: FieldValue.serverTimestamp(),
       },
       { merge: true },
@@ -1256,22 +1276,13 @@ exports.initiateB2CPayout = withB2cSecrets.https.onCall(async (data, context) =>
       type: 'withdrawal',
       amount,
       phone,
-      status: isMockPayments() ? 'completed' : 'processing',
+      status: mock ? 'completed' : 'processing',
       createdAt: FieldValue.serverTimestamp(),
-      ...(isMockPayments()
-        ? { completedAt: FieldValue.serverTimestamp() }
-        : {}),
+      ...(mock ? { completedAt: FieldValue.serverTimestamp() } : {}),
     });
   });
 
-  if (isMockPayments()) {
-    await walletRef.set(
-      {
-        pendingWithdrawal: FieldValue.increment(-amount),
-        totalWithdrawnKES: FieldValue.increment(amount),
-      },
-      { merge: true },
-    );
+  if (mock) {
     return { status: 'completed', transactionId: payoutRef.id };
   }
 
@@ -1705,6 +1716,7 @@ exports.reviewUserVerification = callable.onCall(async (data, context) => {
   const userRef = db.collection('users').doc(userId);
   batch.update(userRef, {
     verificationStatus: newStatus,
+    isVerified: Boolean(approved),
     updatedAt: FieldValue.serverTimestamp(),
   });
 
@@ -1812,7 +1824,13 @@ exports.fileDispute = callable.onCall(async (data, context) => {
   if (application.jobId !== jobId) {
     throw new functions.https.HttpsError('invalid-argument', 'Application mismatch.');
   }
-  const participants = [job.employerId, application.workerId];
+  if (!job.hiredWorkerId || application.workerId !== job.hiredWorkerId) {
+    throw new functions.https.HttpsError(
+      'failed-precondition',
+      'Disputes can only be filed for the hired application on this job.',
+    );
+  }
+  const participants = [job.employerId, job.hiredWorkerId];
   if (!participants.includes(reporterId)) {
     throw new functions.https.HttpsError(
       'permission-denied',
@@ -1820,8 +1838,13 @@ exports.fileDispute = callable.onCall(async (data, context) => {
     );
   }
   const reportedId = reporterId === job.employerId
-    ? application.workerId
+    ? job.hiredWorkerId
     : job.employerId;
+  const safePhotoUrls = Array.isArray(photoUrls)
+    ? photoUrls
+        .filter((url) => typeof url === 'string' && /^https:\/\//i.test(url))
+        .slice(0, 3)
+    : [];
   const disputeRef = db.collection('disputes').doc(`${jobId}_${reporterId}`);
 
   await db.runTransaction(async (transaction) => {
@@ -1840,7 +1863,7 @@ exports.fileDispute = callable.onCall(async (data, context) => {
       reason,
       reasonLabel: reasonLabel || reason,
       description: String(description || '').substring(0, 1000),
-      photoUrls: Array.isArray(photoUrls) ? photoUrls.slice(0, 3) : [],
+      photoUrls: safePhotoUrls,
       status: 'open',
       resolution: '',
       createdAt: FieldValue.serverTimestamp(),
@@ -1852,6 +1875,13 @@ exports.fileDispute = callable.onCall(async (data, context) => {
         disputeStatus: 'open',
         updatedAt: FieldValue.serverTimestamp(),
       });
+      if (job.escrowTransactionId) {
+        transaction.set(
+          db.collection('transactions').doc(job.escrowTransactionId),
+          { status: 'frozen', disputeId: disputeRef.id },
+          { merge: true },
+        );
+      }
     } else {
       transaction.update(jobSnapshot.ref, {
         disputeStatus: 'open',
@@ -1859,21 +1889,6 @@ exports.fileDispute = callable.onCall(async (data, context) => {
       });
     }
   });
-
-  if (job.paymentStatus === 'escrowed') {
-    const paymentSnapshot = await db
-      .collection('transactions')
-      .where('jobId', '==', jobId)
-      .where('type', '==', 'job_payment')
-      .limit(1)
-      .get();
-    if (!paymentSnapshot.empty) {
-      await paymentSnapshot.docs[0].ref.set(
-        { status: 'frozen', disputeId: disputeRef.id },
-        { merge: true },
-      );
-    }
-  }
 
   await Promise.all([
     sendNotificationToUser(
@@ -1900,17 +1915,18 @@ exports.resolveDispute = callable.onCall(async (data, context) => {
   if (context.auth.token.admin !== true) {
     throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
   }
-  const { disputeId, resolution, releasePayment, refundEmployer } = data || {};
+  const { disputeId, resolution, releasePayment, refundEmployer, dismiss } = data || {};
   if (!disputeId || !resolution) {
     throw new functions.https.HttpsError(
       'invalid-argument',
       'disputeId and resolution are required.',
     );
   }
-  if (Boolean(releasePayment) === Boolean(refundEmployer)) {
+  const chosenCount = [Boolean(releasePayment), Boolean(refundEmployer), Boolean(dismiss)].filter(Boolean).length;
+  if (chosenCount !== 1) {
     throw new functions.https.HttpsError(
       'invalid-argument',
-      'Choose exactly one outcome: releasePayment or refundEmployer.',
+      'Choose exactly one outcome: releasePayment, refundEmployer, or dismiss.',
     );
   }
   const disputeRef = db.collection('disputes').doc(disputeId);
@@ -1930,6 +1946,14 @@ exports.resolveDispute = callable.onCall(async (data, context) => {
       payment = await releaseTxn(dispute.jobId, null, { allowFrozen: true })(transaction);
     } else if (refundEmployer) {
       payment = await refundTxn(dispute.jobId, { allowFrozen: true })(transaction);
+    } else if (dismiss) {
+      const jobSnap = await transaction.get(db.collection('jobs').doc(dispute.jobId));
+      if (jobSnap.exists && ['escrowed', 'frozen'].includes(jobSnap.data().paymentStatus)) {
+        throw new functions.https.HttpsError(
+          'failed-precondition',
+          'Cannot dismiss a dispute while payment is held in escrow. Choose releasePayment or refundEmployer.',
+        );
+      }
     }
     transaction.set(
       db.collection('jobs').doc(dispute.jobId),
@@ -1938,6 +1962,7 @@ exports.resolveDispute = callable.onCall(async (data, context) => {
     );
     transaction.update(disputeRef, {
       status: 'resolved',
+      outcome: releasePayment ? 'released' : refundEmployer ? 'refunded' : 'dismissed',
       resolution,
       resolvedBy: context.auth.uid,
       resolvedAt: FieldValue.serverTimestamp(),
@@ -2008,9 +2033,27 @@ exports.updateAverageRating = functions
 
 const OTP_TTL_MINUTES = 10;
 const OTP_MAX_ATTEMPTS = 5;
+const OTP_COOLDOWN_MS = 60 * 1000;
+const OTP_RATE_WINDOW_MS = 60 * 60 * 1000;
+const OTP_MAX_SENDS_PER_WINDOW = 5;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+function otpDocId(purpose, email) {
+  const hash = crypto.createHash('sha256').update(email).digest('hex').slice(0, 32);
+  return `${purpose}_${hash}`;
+}
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 function generateOtpCode() {
-  return String(Math.floor(100000 + Math.random() * 900000));
+  return String(crypto.randomInt(100000, 1000000));
 }
 
 function getOtpMailer() {
@@ -2034,12 +2077,13 @@ function getOtpMailer() {
 
 function renderOtpEmail({ name, code, minutes }) {
   const safeName = name || 'there';
+  const htmlName = escapeHtml(safeName);
   return {
     subject: 'Your Kazi verification code',
     text: `Hi ${safeName},\n\nYour Kazi verification code is ${code}. It expires in ${minutes} minutes.\n\nIf you did not request this code, you can ignore this email.\n\n— The Kazi team`,
     html: `<div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;padding:24px;background:#f6f8fa;border-radius:12px;">
       <h2 style="color:#1B5E20;margin-bottom:8px;">Verify your email</h2>
-      <p style="color:#333;font-size:15px;line-height:1.5;">Hi ${safeName},</p>
+      <p style="color:#333;font-size:15px;line-height:1.5;">Hi ${htmlName},</p>
       <p style="color:#333;font-size:15px;line-height:1.5;">Use the code below to finish signing in to Kazi. It expires in ${minutes} minutes.</p>
       <div style="margin:24px 0;text-align:center;">
         <div style="display:inline-block;background:#1B5E20;color:#FFD600;padding:16px 32px;border-radius:10px;font-size:32px;letter-spacing:6px;font-weight:700;">${code}</div>
@@ -2053,9 +2097,9 @@ function renderOtpEmail({ name, code, minutes }) {
 exports.sendEmailOtp = withSmtpSecrets.https.onCall(async (data, context) => {
   const email = String(data?.email || '').trim().toLowerCase();
   const purpose = String(data?.purpose || 'login');
-  const displayName = String(data?.name || '').trim();
+  const displayName = String(data?.name || '').trim().slice(0, 80);
 
-  if (!email || !/^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$/.test(email)) {
+  if (!email || !EMAIL_PATTERN.test(email)) {
     throw new functions.https.HttpsError(
       'invalid-argument',
       'Enter a valid email address.',
@@ -2066,16 +2110,45 @@ exports.sendEmailOtp = withSmtpSecrets.https.onCall(async (data, context) => {
   const safePurpose = allowedPurposes.includes(purpose) ? purpose : 'login';
 
   const code = generateOtpCode();
-  const expiresAt = Date.now() + OTP_TTL_MINUTES * 60 * 1000;
+  const now = Date.now();
+  const expiresAt = now + OTP_TTL_MINUTES * 60 * 1000;
+  const emailHash = crypto.createHash('sha256').update(email).digest('hex').slice(0, 32);
+  const rateRef = db.collection('emailOtpRateLimits').doc(emailHash);
+  const docRef = db.collection('emailOtps').doc(otpDocId(safePurpose, email));
 
-  const docId = `${safePurpose}_${email.replace(/[^a-z0-9]/gi, '_')}`;
-  await db.collection('emailOtps').doc(docId).set({
-    email,
-    code,
-    purpose: safePurpose,
-    attempts: 0,
-    expiresAt,
-    createdAt: FieldValue.serverTimestamp(),
+  await db.runTransaction(async (transaction) => {
+    const rateSnap = await transaction.get(rateRef);
+    const rate = rateSnap.data() || {};
+    const lastSentAt = Number(rate.lastSentAt || 0);
+    if (now - lastSentAt < OTP_COOLDOWN_MS) {
+      throw new functions.https.HttpsError(
+        'resource-exhausted',
+        'Please wait a minute before requesting another code.',
+      );
+    }
+    const windowStart = Number(rate.windowStart || 0);
+    const inWindow = now - windowStart < OTP_RATE_WINDOW_MS;
+    const count = inWindow ? Number(rate.count || 0) : 0;
+    if (count >= OTP_MAX_SENDS_PER_WINDOW) {
+      throw new functions.https.HttpsError(
+        'resource-exhausted',
+        'Too many verification codes requested. Try again in an hour.',
+      );
+    }
+    transaction.set(rateRef, {
+      windowStart: inWindow ? windowStart : now,
+      count: count + 1,
+      lastSentAt: now,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    transaction.set(docRef, {
+      email,
+      code,
+      purpose: safePurpose,
+      attempts: 0,
+      expiresAt,
+      createdAt: FieldValue.serverTimestamp(),
+    });
   });
 
   try {
@@ -2096,7 +2169,9 @@ exports.sendEmailOtp = withSmtpSecrets.https.onCall(async (data, context) => {
     });
     return { sent: true, expiresAt };
   } catch (error) {
-    await db.collection('emailOtps').doc(docId).delete().catch(() => null);
+    await docRef.delete().catch(() => null);
+    if (error instanceof functions.https.HttpsError) throw error;
+    functions.logger.error('Email OTP send failed', safeError(error));
     throw new functions.https.HttpsError(
       'internal',
       'We could not send the verification email. Try again in a moment.',
@@ -2104,12 +2179,12 @@ exports.sendEmailOtp = withSmtpSecrets.https.onCall(async (data, context) => {
   }
 });
 
-exports.verifyEmailOtp = callable(async (data, context) => {
+exports.verifyEmailOtp = callable.onCall(async (data, context) => {
   const email = String(data?.email || '').trim().toLowerCase();
   const code = String(data?.code || '').trim();
   const purpose = String(data?.purpose || 'login');
 
-  if (!email || !/^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$/.test(email)) {
+  if (!email || !EMAIL_PATTERN.test(email)) {
     throw new functions.https.HttpsError(
       'invalid-argument',
       'Enter a valid email address.',
@@ -2124,41 +2199,168 @@ exports.verifyEmailOtp = callable(async (data, context) => {
 
   const allowedPurposes = ['login', 'register', 'reset'];
   const safePurpose = allowedPurposes.includes(purpose) ? purpose : 'login';
-  const docId = `${safePurpose}_${email.replace(/[^a-z0-9]/gi, '_')}`;
-  const doc = await db.collection('emailOtps').doc(docId).get();
+  const docRef = db.collection('emailOtps').doc(otpDocId(safePurpose, email));
 
-  if (!doc.exists) {
-    throw new functions.https.HttpsError(
-      'not-found',
-      'No active verification code. Request a new one.',
-    );
-  }
+  await db.runTransaction(async (transaction) => {
+    const doc = await transaction.get(docRef);
+    if (!doc.exists) {
+      throw new functions.https.HttpsError(
+        'not-found',
+        'No active verification code. Request a new one.',
+      );
+    }
 
-  const record = doc.data() || {};
-  if (Number(record.attempts || 0) >= OTP_MAX_ATTEMPTS) {
-    await db.collection('emailOtps').doc(docId).delete();
-    throw new functions.https.HttpsError(
-      'resource-exhausted',
-      'Too many attempts. Request a new code.',
-    );
-  }
-  if (Number(record.expiresAt || 0) < Date.now()) {
-    await db.collection('emailOtps').doc(docId).delete();
-    throw new functions.https.HttpsError(
-      'deadline-exceeded',
-      'The verification code has expired. Request a new one.',
-    );
-  }
-  if (String(record.code) !== code) {
-    await db.collection('emailOtps').doc(docId).update({
-      attempts: FieldValue.increment(1),
-    });
-    throw new functions.https.HttpsError(
-      'invalid-argument',
-      'The verification code is incorrect.',
-    );
-  }
+    const record = doc.data() || {};
+    if (Number(record.attempts || 0) >= OTP_MAX_ATTEMPTS) {
+      transaction.delete(docRef);
+      throw new functions.https.HttpsError(
+        'resource-exhausted',
+        'Too many attempts. Request a new code.',
+      );
+    }
+    if (Number(record.expiresAt || 0) < Date.now()) {
+      transaction.delete(docRef);
+      throw new functions.https.HttpsError(
+        'deadline-exceeded',
+        'The verification code has expired. Request a new one.',
+      );
+    }
+    if (String(record.code) !== code) {
+      transaction.update(docRef, { attempts: FieldValue.increment(1) });
+      throw new functions.https.HttpsError(
+        'invalid-argument',
+        'The verification code is incorrect.',
+      );
+    }
 
-  await db.collection('emailOtps').doc(docId).delete();
+    transaction.delete(docRef);
+  });
+
   return { verified: true, email };
+});
+
+// ===================== Public Profile Sync =====================
+
+exports.backfillPublicProfiles = callable.onCall(async (data, context) => {
+  requireAuth(context);
+  if (context.auth.token.admin !== true) {
+    throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
+  }
+
+  const users = await db.collection('users').get();
+  let updated = 0;
+  for (let i = 0; i < users.docs.length; i += 400) {
+    const batch = db.batch();
+    for (const doc of users.docs.slice(i, i + 400)) {
+      const user = doc.data() || {};
+      batch.set(db.collection('publicProfiles').doc(doc.id), {
+        name: user.name || '',
+        photoUrl: user.photoUrl || null,
+        role: user.role || 'jobseeker',
+        neighborhood: user.neighborhood || null,
+        skills: Array.isArray(user.skills) ? user.skills : [],
+        bio: user.bio || null,
+        verificationStatus: user.verificationStatus || 'not_submitted',
+        isVerified: Boolean(user.isVerified),
+        averageRating: Number(user.averageRating || 0),
+        ratingCount: Number(user.ratingCount || 0),
+        totalJobsCompleted: Number(user.totalJobsCompleted || 0),
+        isAvailable: user.isAvailable !== false,
+        ...(user.createdAt ? { createdAt: user.createdAt } : {}),
+        updatedAt: FieldValue.serverTimestamp(),
+      }, { merge: true });
+      updated += 1;
+    }
+    await batch.commit();
+  }
+
+  return { success: true, updated };
+});
+
+exports.syncPublicProfile = functions
+  .region(REGION)
+  .firestore.document('users/{userId}')
+  .onWrite(async (change, context) => {
+    const publicRef = db.collection('publicProfiles').doc(context.params.userId);
+    if (!change.after.exists) {
+      await publicRef.delete();
+      return null;
+    }
+    const user = change.after.data() || {};
+    await publicRef.set({
+      name: user.name || '',
+      photoUrl: user.photoUrl || null,
+      role: user.role || 'jobseeker',
+      neighborhood: user.neighborhood || null,
+      skills: Array.isArray(user.skills) ? user.skills : [],
+      bio: user.bio || null,
+      verificationStatus: user.verificationStatus || 'not_submitted',
+      isVerified: Boolean(user.isVerified),
+      averageRating: Number(user.averageRating || 0),
+      ratingCount: Number(user.ratingCount || 0),
+      totalJobsCompleted: Number(user.totalJobsCompleted || 0),
+      isAvailable: user.isAvailable !== false,
+      ...(user.createdAt ? { createdAt: user.createdAt } : {}),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    return null;
+  });
+
+// ===================== Safe Account Deletion =====================
+
+exports.deleteAccount = callable.onCall(async (data, context) => {
+  const uid = requireAuth(context);
+
+  const [
+    employerJobs,
+    workerJobs,
+    reporterDisputes,
+    reportedDisputes,
+    pendingWithdrawals,
+    walletSnap,
+  ] = await Promise.all([
+    db.collection('jobs').where('employerId', '==', uid).where('status', 'in', ['payment_pending', 'hired']).limit(1).get(),
+    db.collection('jobs').where('hiredWorkerId', '==', uid).where('status', 'in', ['payment_pending', 'hired']).limit(1).get(),
+    db.collection('disputes').where('reporterId', '==', uid).where('status', 'in', ['open', 'investigating']).limit(1).get(),
+    db.collection('disputes').where('reportedId', '==', uid).where('status', 'in', ['open', 'investigating']).limit(1).get(),
+    db.collection('transactions').where('workerId', '==', uid).where('type', '==', 'withdrawal').where('status', 'in', ['processing', 'needs_review']).limit(1).get(),
+    db.collection('wallets').doc(uid).get(),
+  ]);
+
+  if (!employerJobs.empty || !workerJobs.empty) {
+    throw new functions.https.HttpsError(
+      'failed-precondition',
+      'Complete or cancel your active jobs before deleting your account.',
+    );
+  }
+  if (!reporterDisputes.empty || !reportedDisputes.empty) {
+    throw new functions.https.HttpsError(
+      'failed-precondition',
+      'Resolve your open disputes before deleting your account.',
+    );
+  }
+  if (!pendingWithdrawals.empty) {
+    throw new functions.https.HttpsError(
+      'failed-precondition',
+      'Wait for pending withdrawals to complete before deleting your account.',
+    );
+  }
+  if (Number(walletSnap.data()?.balanceKES || 0) > 0) {
+    throw new functions.https.HttpsError(
+      'failed-precondition',
+      'Withdraw your remaining wallet balance before deleting your account.',
+    );
+  }
+
+  // Delete Auth first via Admin SDK so a failure never leaves a deleted profile with an active login.
+  await admin.auth().deleteUser(uid);
+
+  const batch = db.batch();
+  batch.delete(db.collection('users').doc(uid));
+  batch.delete(db.collection('publicProfiles').doc(uid));
+  batch.delete(db.collection('wallets').doc(uid));
+  batch.delete(db.collection('identityVerifications').doc(uid));
+  await batch.commit();
+
+  return { deleted: true };
 });
