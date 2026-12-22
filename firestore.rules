@@ -140,8 +140,9 @@ service cloud.firestore {
     }
 
     match /jobs/{jobId} {
-      // Allow public list and get so marketplace metrics, open postings, and pricing benchmarks work seamlessly
-      allow list, get: if true;
+      // Any signed-in user can browse jobs, so keep private details (phone
+      // numbers, exact addresses) out of these documents.
+      allow read: if signedIn();
 
       allow create: if isEmployer()
         && request.resource.data.keys().hasOnly([
