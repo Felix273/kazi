@@ -1,0 +1,103 @@
+# Kazi pre-launch test checklist
+
+Work through the parts in order. Stop at the first failure and note the step number, what you saw and the time, so it can be matched to the logs (`firebase functions:log`).
+
+You need two Android phones (one employer, one worker), two Kazi accounts, and a job salary of **KES 100**. With that salary the employer pays KES 110 and the worker earns KES 95.
+
+## Part 1: Set up
+
+- [ ] Replace the M-Pesa keys. The ones in `functions/.env.example` are in the Git history, so generate new ones in the Daraja portal.
+- [ ] The Firebase project is on the Blaze plan (Cloud Functions need it).
+- [ ] Node.js 22 is installed (`node -v`), and `npm --prefix functions install` finishes without errors.
+- [ ] `functions/.env.kazi-e81ea` exists, copied from `functions/.env.example`, with your new keys. `MPESA_MOCK` appears twice in the example: keep one line, `MPESA_MOCK=true`.
+- [ ] `android/local.properties` has your `MAPS_API_KEY`.
+- [ ] Automated tests pass: `npm --prefix functions test` and `flutter test`.
+- [ ] Deploy: `firebase deploy --only functions,firestore,storage`. The first deploy can fail while Google sets up permissions. If so, wait a few minutes and run it again.
+- [ ] Give your admin account access, then sign out and back in. This replaces any other custom claims on the account:
+
+  ```bash
+  cd functions
+  gcloud auth application-default login
+  ADMIN_EMAIL=you@example.com GOOGLE_CLOUD_PROJECT=kazi-e81ea node -e "
+  const admin = require('firebase-admin');
+  admin.initializeApp({ projectId: process.env.GOOGLE_CLOUD_PROJECT });
+  admin.auth().getUserByEmail(process.env.ADMIN_EMAIL)
+    .then((user) => admin.auth().setCustomUserClaims(user.uid, { admin: true }))
+    .then(() => console.log('Done'));"
+  ```
+
+- [ ] Install the app on both phones from this version of the code.
+
+## Part 2: Full job in demo mode (no real money)
+
+`MPESA_MOCK=true`
+
+| # | Do this | Expect |
+|---|---|---|
+| 2.1 | Employer: post a job without placing a pin | Refused: "Pin the exact job location on the map." |
+| 2.2 | Open the map and confirm without moving it | Refused: "Move the map to the exact place first." |
+| 2.3 | Pin the place where you are standing and post | Job is posted |
+| 2.4 | Worker: find the job | Neighborhood is shown, but no pin or phone number |
+| 2.5 | Worker: apply | Employer sees the application |
+| 2.6 | Employer: tap Hire | Shows KES 110 and the employer's own M-Pesa number |
+| 2.7 | Tap "Pay and hire" | "Demo hire complete", worker is notified |
+| 2.8 | Both: open the chat | Correct name and photo, messages arrive |
+| 2.9 | Employer: move the pin more than 1 km away. Worker: open check-in | Map shows the new pin and check-in is not allowed |
+| 2.10 | Employer: move the pin back. Worker: reopen check-in and check in | Check-in succeeds |
+| 2.11 | Employer: try to move the pin again | Refused, because the worker has checked in |
+| 2.12 | Worker: check out | Wallet shows KES 95 |
+| 2.13 | Worker: withdraw KES 50 | Wallet shows KES 45 |
+| 2.14 | Both: leave a rating | Ratings appear on the profiles |
+
+## Part 3: M-Pesa sandbox
+
+Set `MPESA_MOCK=false`, keep `MPESA_ENV=sandbox`, and deploy the functions again. Use **new jobs**: a job hired in demo mode cannot be paid out now.
+
+Follow the test credentials page in the Daraja portal for shortcodes and test phone numbers. Keep amounts small, and check there whether sandbox prompts take real money.
+
+First check that Safaricom can reach your callback:
+
+```bash
+curl -i -X POST https://africa-south1-kazi-e81ea.cloudfunctions.net/mpesaCallback \
+  -H 'Content-Type: application/json' -d '{}'
+```
+
+- [ ] 3.0 The answer is 403 **and** contains `"ResultDesc":"Forbidden"`. That is Kazi refusing a fake callback. A 403 web page from Google instead means the function is not public, and no payment will ever be confirmed.
+
+| # | Do this | Expect |
+|---|---|---|
+| 3.1 | Hire and enter the PIN | "Check your phone", then hired. In Firestore `transactions`, the payment is `escrowed` |
+| 3.2 | Look at that payment a minute later | `mpesaReceiptNumber` is filled in. **If it stays empty, callbacks are not arriving**, even though the hire worked |
+| 3.3 | New job: hire, then cancel the prompt | "The M-Pesa payment was not completed", and the job is open again |
+| 3.4 | New job: hire and ignore the prompt | Not hired. Reopen the applicants page after a few minutes and the job is open again |
+| 3.5 | New job: hire, close the app, then enter the PIN | Reopen the applicants page: the worker is hired, and was charged for once only |
+| 3.6 | Finish job 3.1 (check in, check out) | Wallet goes up by exactly KES 95, once |
+| 3.7 | Withdraw KES 50 to the portal's test number | The withdrawal goes from `processing` to `completed` |
+| 3.8 | Withdraw more than the balance | Refused, balance unchanged |
+| 3.9 | Buy a Basic boost (KES 50) | The job is boosted only after payment |
+
+## Part 4: Disputes and admin
+
+- [ ] 4.1 File a dispute on a hired job. The payment becomes `frozen`, and the worker cannot be paid by checking out.
+- [ ] 4.2 Resolve it from the admin dashboard with payment released. The worker is paid once.
+- [ ] 4.3 The dashboard's Users page lists your real test accounts. "John Kamau" and "Mary Wambui" are sample data, shown when the admin claim is missing.
+- [ ] 4.4 Submit an identity document as a worker, and approve it as admin.
+
+## Part 5: When things go wrong
+
+- [ ] 5.1 Turn off the worker's location: check-in explains the problem and does not crash.
+- [ ] 5.2 Turn off the employer's internet while waiting for payment, then turn it on: the hire still completes.
+- [ ] 5.3 Sign out: jobs, profiles and wallets are no longer visible.
+- [ ] 5.4 With the app closed, new jobs nearby and chat messages still notify the phone.
+
+## Part 6: Before switching to real money
+
+- [ ] Every step above passes.
+- [ ] Delete all test data in Firestore, **especially `wallets`**. Demo and sandbox balances could otherwise be withdrawn as real money.
+- [ ] Set `MPESA_MOCK=false`, `MPESA_ENV=production` and your production Daraja keys, then deploy the functions.
+- [ ] Repeat 3.0 to 3.3, 3.6 and 3.7 with real money, using KES 100.
+- [ ] Compare the receipts in Firestore with your M-Pesa statement.
+- [ ] Create a release signing key. The release build still uses debug signing.
+- [ ] Restrict the Google Maps key to the Kazi app.
+- [ ] The privacy policy covers phone numbers, identity documents and exact job locations.
+- [ ] Decide who checks `adminAlerts` and `needs_review` payments every day. Refunds are manual.
