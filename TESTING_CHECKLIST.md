@@ -6,10 +6,11 @@ You need two Android phones (one employer, one worker), two Kazi accounts, and a
 
 ## Part 1: Set up
 
-- [ ] Replace the M-Pesa keys. The ones in `functions/.env.example` are in the Git history, so generate new ones in the Daraja portal.
+- [ ] Create new M-Pesa keys in the Daraja portal and delete the old app there. The old keys were public in this repository and stay in its Git history.
 - [ ] The Firebase project is on the Blaze plan (Cloud Functions need it).
 - [ ] Node.js 22 is installed (`node -v`), and `npm --prefix functions install` finishes without errors.
-- [ ] `functions/.env.kazi-e81ea` exists, copied from `functions/.env.example`, with your new keys. `MPESA_MOCK` appears twice in the example: keep one line, `MPESA_MOCK=true`.
+- [ ] `functions/.env.kazi-e81ea` exists, copied from `functions/.env.example`, with your new keys and `MPESA_MOCK=true`. Git ignores this file, so the keys stay on your computer.
+- [ ] Safaricom accepts the keys: `node functions/scripts/check-mpesa.js functions/.env.kazi-e81ea`. It never prints them and moves no money.
 - [ ] `android/local.properties` has your `MAPS_API_KEY`.
 - [ ] Automated tests pass: `npm --prefix functions test` and `flutter test`.
 - [ ] Deploy: `firebase deploy --only functions,firestore,storage`. The first deploy can fail while Google sets up permissions. If so, wait a few minutes and run it again.
