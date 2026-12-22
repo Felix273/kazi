@@ -120,7 +120,7 @@ For local development, copy the environment template to the environment file use
 cp functions/.env.example functions/.env.kazi-e81ea
 ```
 
-`MPESA_MOCK=true` completes supported payment flows without contacting Daraja. It must be disabled before production deployment.
+`MPESA_MOCK=true` completes supported payment flows without contacting Daraja. It must be disabled before production deployment. When it is not `true`, `mockHireApplicant` rejects every request.
 
 For real payments, populate all required variables in the environment file:
 
@@ -161,6 +161,7 @@ flutter analyze
 flutter test
 flutter build apk --debug
 npm --prefix functions run lint
+npm --prefix functions test
 ```
 
 ## Production checklist

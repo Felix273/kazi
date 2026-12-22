@@ -2,7 +2,7 @@
 
 const axios = require('axios');
 const admin = require('firebase-admin');
-const functions = require('firebase-functions');
+const functions = require('firebase-functions/v1');
 const nodemailer = require('nodemailer');
 
 admin.initializeApp();
@@ -414,6 +414,13 @@ exports.initiateSTKPush = callable.onCall(async (data, context) => {
 
 exports.mockHireApplicant = callable.onCall(async (data, context) => {
   const employerId = requireAuth(context);
+  // This path escrows a job without charging anyone, so it must never run live.
+  if (!isMockPayments()) {
+    throw new functions.https.HttpsError(
+      'failed-precondition',
+      'Demo payments are disabled.',
+    );
+  }
   const { jobId, applicationId, workerId } = data || {};
   if (!jobId || !applicationId || !workerId) {
     throw new functions.https.HttpsError(
@@ -1631,7 +1638,7 @@ function renderOtpEmail({ name, code, minutes }) {
   };
 }
 
-exports.sendEmailOtp = callable(async (data, context) => {
+exports.sendEmailOtp = callable.onCall(async (data, context) => {
   const email = String(data?.email || '').trim().toLowerCase();
   const purpose = String(data?.purpose || 'login');
   const displayName = String(data?.name || '').trim();
@@ -1685,7 +1692,7 @@ exports.sendEmailOtp = callable(async (data, context) => {
   }
 });
 
-exports.verifyEmailOtp = callable(async (data, context) => {
+exports.verifyEmailOtp = callable.onCall(async (data, context) => {
   const email = String(data?.email || '').trim().toLowerCase();
   const code = String(data?.code || '').trim();
   const purpose = String(data?.purpose || 'login');
