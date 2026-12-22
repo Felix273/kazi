@@ -13,8 +13,9 @@ const { status } = spawnSync(
     'emulators:exec',
     // A "demo-" project can never reach a real Firebase project.
     '--project=demo-kazi',
-    '--only=functions,firestore,storage',
-    'node --test --test-reporter=spec emulator-tests/workflows.test.js',
+    '--only=auth,functions,firestore,storage',
+    // One file at a time, because they share the emulators.
+    'node --test --test-concurrency=1 --test-reporter=spec emulator-tests/workflows.test.js emulator-tests/backoffice.test.js',
   ],
   {
     cwd: root,

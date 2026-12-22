@@ -32,9 +32,9 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
+import { PROJECT, call, eventually } from './helpers.js';
 
 setLogLevel('silent');
-const PROJECT = 'demo-kazi';
 const PIN = { latitude: -1.35, longitude: 36.7 };
 const root = new URL('../', import.meta.url);
 const image = [new Uint8Array([1]), { contentType: 'image/jpeg' }];
@@ -71,43 +71,6 @@ function startMailServer() {
     });
   });
   return new Promise((resolve) => server.listen(2525, '127.0.0.1', () => resolve(server)));
-}
-
-const base64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
-
-/** Calls a function in the region the app uses. */
-async function call(name, uid, data, claims = {}) {
-  const headers = { 'content-type': 'application/json' };
-  if (uid) {
-    // The emulator accepts unsigned tokens.
-    const token = {
-      sub: uid,
-      user_id: uid,
-      iss: `https://securetoken.google.com/${PROJECT}`,
-      aud: PROJECT,
-      iat: 1,
-      exp: 9999999999,
-      ...claims,
-    };
-    headers.authorization = `Bearer ${base64({ alg: 'none' })}.${base64(token)}.`;
-  }
-  const response = await fetch(`http://127.0.0.1:5002/${PROJECT}/africa-south1/${name}`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ data }),
-  });
-  const body = await response.json();
-  if (!response.ok) throw new Error(body.error.message);
-  return body.result;
-}
-
-/** Waits for a background function, up to 20 seconds. */
-async function eventually(check, message) {
-  for (let attempt = 0; attempt < 80; attempt++) {
-    if (await check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 250));
-  }
-  assert.fail(message);
 }
 
 const read = async (db, path) => (await getDoc(doc(db, path))).data();
@@ -509,7 +472,7 @@ test('a dispute freezes the payment until an admin resolves it', async () => {
   const decision = {
     disputeId: disputes.docs[0].id,
     resolution: 'Pay the worker',
-    releasePayment: true,
+    outcome: 'pay_worker',
   };
   await assert.rejects(call('resolveDispute', 'worker2', decision));
   await call('resolveDispute', 'admin', decision, { admin: true });

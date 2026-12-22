@@ -31,6 +31,29 @@ function requireAuth(auth) {
   return auth.uid;
 }
 
+function requireAdmin(auth) {
+  requireAuth(auth);
+  if (auth.token.admin !== true) {
+    throw new HttpsError('permission-denied', 'Admin access required.');
+  }
+  return auth.uid;
+}
+
+// Back office history. `writer` is a batch or transaction, so an action and its
+// record are saved together.
+function recordAudit(writer, auth, { action, targetType, targetId, reason, details }) {
+  writer.set(db.collection('adminAudit').doc(), {
+    action,
+    actorId: auth.uid,
+    actorEmail: auth.token.email || null,
+    targetType,
+    targetId,
+    reason: reason || null,
+    details: details || null,
+    createdAt: FieldValue.serverTimestamp(),
+  });
+}
+
 function normalizePhone(value) {
   const digits = String(value || '').replace(/\D/g, '');
   if (digits.length === 12 && digits.startsWith('254')) return digits;
@@ -205,6 +228,23 @@ async function sendStkPush({ paymentRef, amount, phone, reference, description }
   return response.data.CheckoutRequestID;
 }
 
+// A late callback must never reopen a payment that has already been dealt with.
+const SETTLED_PAYMENT_STATUSES = [
+  'escrowed',
+  'frozen',
+  'released',
+  'needs_review',
+  'refund_due',
+  'refunded',
+  'closed',
+];
+
+function isDemoPayment(payment) {
+  return Boolean(
+    payment.isDemo || /^(MOCK|DEMO)-/.test(payment.mpesaReceiptNumber || ''),
+  );
+}
+
 function flagPaymentForReview(transaction, paymentRef, payment, message, receipt) {
   transaction.set(
     paymentRef,
@@ -302,7 +342,7 @@ async function finalizeHiring({ jobId, applicationId, transactionId, receipt }) 
     const job = jobSnapshot.data() || {};
     const application = applicationSnapshot.data() || {};
 
-    if (['escrowed', 'frozen', 'needs_review'].includes(payment.status)) {
+    if (SETTLED_PAYMENT_STATUSES.includes(payment.status)) {
       // checkHirePayment can settle first, and only the callback has the receipt.
       if (receipt && !payment.mpesaReceiptNumber) {
         transaction.update(transactionRef, { mpesaReceiptNumber: receipt });
@@ -902,7 +942,7 @@ exports.recordCheckIn = onCall(async ({ data, auth }) => {
   return { status: 'in_progress' };
 });
 
-async function releaseJobPayment(jobId, actorId) {
+async function releaseJobPayment(jobId, actorId, { allowFrozen = false } = {}) {
   const jobRef = db.collection('jobs').doc(jobId);
   const earningRef = db.collection('transactions').doc(`earning_${jobId}`);
   return db.runTransaction(async (transaction) => {
@@ -922,7 +962,7 @@ async function releaseJobPayment(jobId, actorId) {
       }
       return { amount: Number(earningSnapshot.data().amount), alreadyReleased: true, job };
     }
-    if (job.paymentStatus !== 'escrowed') {
+    if (job.paymentStatus !== 'escrowed' && !(allowFrozen && job.paymentStatus === 'frozen')) {
       throw new HttpsError(
         'failed-precondition',
         'Job payment is not held in escrow.',
@@ -944,8 +984,7 @@ async function releaseJobPayment(jobId, actorId) {
         'No payment was received for this job.',
       );
     }
-    const isDemo =
-      payment.isDemo || /^(MOCK|DEMO)-/.test(payment.mpesaReceiptNumber || '');
+    const isDemo = isDemoPayment(payment);
     if (isDemo && !isMockPayments()) {
       throw new HttpsError(
         'failed-precondition',
@@ -979,7 +1018,12 @@ async function releaseJobPayment(jobId, actorId) {
       amount,
       description: `Payment for ${job.title || 'job'}`,
       status: 'completed',
+      ...(isDemo ? { isDemo: true } : {}),
       createdAt: FieldValue.serverTimestamp(),
+    });
+    transaction.update(paymentsSnapshot.docs[0].ref, {
+      status: 'released',
+      releasedAt: FieldValue.serverTimestamp(),
     });
     transaction.update(jobRef, {
       status: 'completed',
@@ -1104,6 +1148,15 @@ exports.initiateB2CPayout = onCall(async ({ data, auth }) => {
     );
   }
 
+  // A suspended user's sign-in can stay valid for up to an hour.
+  const worker = (await db.collection('users').doc(workerId).get()).data();
+  if (worker?.isSuspended) {
+    throw new HttpsError(
+      'permission-denied',
+      'This account is suspended. Contact Kazi support.',
+    );
+  }
+
   const walletRef = db.collection('wallets').doc(workerId);
   const payoutRef = db.collection('transactions').doc();
   await db.runTransaction(async (transaction) => {
@@ -1134,7 +1187,7 @@ exports.initiateB2CPayout = onCall(async ({ data, auth }) => {
       status: isMockPayments() ? 'completed' : 'processing',
       createdAt: FieldValue.serverTimestamp(),
       ...(isMockPayments()
-        ? { completedAt: FieldValue.serverTimestamp() }
+        ? { completedAt: FieldValue.serverTimestamp(), isDemo: true }
         : {}),
     });
   });
@@ -1243,6 +1296,26 @@ exports.initiateB2CPayout = onCall(async ({ data, auth }) => {
   }
 });
 
+// Closes a withdrawal. A failed one goes back to the worker's wallet.
+function settleWithdrawal(transaction, payoutRef, payout, success, fields) {
+  transaction.update(payoutRef, {
+    ...fields,
+    status: success ? 'completed' : 'failed',
+    completedAt: FieldValue.serverTimestamp(),
+  });
+  transaction.set(
+    db.collection('wallets').doc(payout.workerId),
+    {
+      pendingWithdrawal: FieldValue.increment(-payout.amount),
+      ...(success
+        ? { totalWithdrawnKES: FieldValue.increment(payout.amount) }
+        : { balanceKES: FieldValue.increment(payout.amount) }),
+      updatedAt: FieldValue.serverTimestamp(),
+    },
+    { merge: true },
+  );
+}
+
 async function completeB2C(req, res, isTimeout) {
   const verified = await verifiedCallbackPayment(req, ['withdrawal']);
   if (!verified) {
@@ -1269,22 +1342,9 @@ async function completeB2C(req, res, isTimeout) {
     const payout = currentSnapshot.data();
     if (['completed', 'failed'].includes(payout.status)) return;
 
-    transaction.update(payoutRef, {
-      status: success ? 'completed' : 'failed',
+    settleWithdrawal(transaction, payoutRef, payout, success, {
       resultDescription: body.ResultDesc || (isTimeout ? 'Timed out' : 'Failed'),
-      completedAt: FieldValue.serverTimestamp(),
     });
-    transaction.set(
-      db.collection('wallets').doc(payout.workerId),
-      {
-        pendingWithdrawal: FieldValue.increment(-payout.amount),
-        ...(success
-          ? { totalWithdrawnKES: FieldValue.increment(payout.amount) }
-          : { balanceKES: FieldValue.increment(payout.amount) }),
-        updatedAt: FieldValue.serverTimestamp(),
-      },
-      { merge: true },
-    );
   });
   res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted' });
 }
@@ -1309,7 +1369,8 @@ async function finalizeBoost(payment, receipt) {
   const paymentRef = db.collection('transactions').doc(payment.id);
   const activated = await db.runTransaction(async (transaction) => {
     const paymentSnapshot = await transaction.get(paymentRef);
-    if (paymentSnapshot.exists && paymentSnapshot.data().status === 'completed') {
+    const current = paymentSnapshot.data()?.status;
+    if (current === 'completed' || SETTLED_PAYMENT_STATUSES.includes(current)) {
       return false;
     }
     transaction.update(db.collection('jobs').doc(payment.jobId), {
@@ -1393,6 +1454,7 @@ exports.initiateBoostPayment = onCall(async ({ data, auth }) => {
     amount: config.amount,
     phone,
     status: 'pending',
+    ...(isMockPayments() ? { isDemo: true } : {}),
     createdAt: FieldValue.serverTimestamp(),
   };
   await paymentRef.set(payment);
@@ -1447,10 +1509,7 @@ exports.sendNotification = onCall(async ({ data, auth }) => {
 });
 
 exports.sendBulkNotification = onCall(async ({ data, auth }) => {
-  requireAuth(auth);
-  if (auth.token.admin !== true) {
-    throw new HttpsError('permission-denied', 'Admin access required.');
-  }
+  requireAdmin(auth);
   const tokens = Array.isArray(data?.tokens) ? data.tokens.slice(0, 500) : [];
   if (tokens.length === 0) return { successCount: 0, failureCount: 0 };
   const response = await messaging.sendEachForMulticast({
@@ -1569,10 +1628,7 @@ exports.getChatPartner = onCall(async ({ data, auth }) => {
 });
 
 exports.reviewUserVerification = onCall(async ({ data, auth }) => {
-  requireAuth(auth);
-  if (auth.token.admin !== true) {
-    throw new HttpsError('permission-denied', 'Admin access required.');
-  }
+  requireAdmin(auth);
   const { userId, approved, rejectionReason } = data || {};
   if (!userId) {
     throw new HttpsError('invalid-argument', 'userId is required.');
@@ -1610,6 +1666,12 @@ exports.reviewUserVerification = onCall(async ({ data, auth }) => {
   for (const application of pendingApplications.docs.slice(0, 400)) {
     batch.update(application.ref, { isVerified: Boolean(approved) });
   }
+  recordAudit(batch, auth, {
+    action: approved ? 'verification_approved' : 'verification_rejected',
+    targetType: 'user',
+    targetId: userId,
+    reason: rejectionReason,
+  });
 
   await batch.commit();
 
@@ -1759,77 +1821,149 @@ exports.fileDispute = onCall(async ({ data, auth }) => {
   return { disputeId: disputeRef.id, status: 'open' };
 });
 
-exports.resolveDispute = onCall(async ({ data, auth }) => {
-  requireAuth(auth);
-  if (auth.token.admin !== true) {
-    throw new HttpsError('permission-denied', 'Admin access required.');
-  }
-  const { disputeId, resolution, releasePayment } = data || {};
-  if (!disputeId || !resolution) {
-    throw new HttpsError(
-      'invalid-argument',
-      'disputeId and resolution are required.',
-    );
-  }
-  const disputeRef = db.collection('disputes').doc(disputeId);
-  const disputeSnapshot = await disputeRef.get();
-  if (!disputeSnapshot.exists) {
-    throw new HttpsError('not-found', 'Dispute not found.');
-  }
-  const dispute = disputeSnapshot.data();
-  await disputeRef.update({
-    status: 'resolved',
-    resolution,
-    resolvedBy: auth.uid,
-    resolvedAt: FieldValue.serverTimestamp(),
-    updatedAt: FieldValue.serverTimestamp(),
-  });
-  await db.collection('jobs').doc(dispute.jobId).set(
-    {
-      disputeStatus: 'resolved',
-      ...(releasePayment ? { paymentStatus: 'escrowed' } : {}),
-      updatedAt: FieldValue.serverTimestamp(),
-    },
-    { merge: true },
-  );
-  if (releasePayment) {
-    await releaseJobPayment(dispute.jobId, dispute.reporterId);
-  }
-  await Promise.all([
-    sendNotificationToUser(
-      dispute.reporterId,
-      'Dispute resolved',
-      resolution,
-      { type: 'dispute_resolved', jobId: dispute.jobId, disputeId },
-    ),
-    sendNotificationToUser(
-      dispute.reportedId,
-      'Dispute resolved',
-      resolution,
-      { type: 'dispute_resolved', jobId: dispute.jobId, disputeId },
+// Reads first, then returns a function that writes. The refund itself is sent by
+// hand, so this only moves the payment into the back office refund queue.
+async function prepareRefund(transaction, jobId) {
+  const [earning, payments] = await Promise.all([
+    transaction.get(db.collection('transactions').doc(`earning_${jobId}`)),
+    transaction.get(
+      db
+        .collection('transactions')
+        .where('jobId', '==', jobId)
+        .where('type', '==', 'job_payment')
+        .where('status', 'in', ['escrowed', 'frozen']),
     ),
   ]);
+  if (earning.exists) {
+    throw new HttpsError(
+      'failed-precondition',
+      'The worker has already been paid for this job.',
+    );
+  }
+  const payment = payments.docs[0];
+  if (!payment) {
+    throw new HttpsError('failed-precondition', 'There is no held payment to refund.');
+  }
+  // No money moved in a demo hire, so there is nothing to send back.
+  const status = isDemoPayment(payment.data()) ? 'refunded' : 'refund_due';
+  return () => {
+    transaction.update(payment.ref, {
+      status,
+      refundRequestedAt: FieldValue.serverTimestamp(),
+    });
+    return status;
+  };
+}
+
+const DISPUTE_OUTCOMES = ['pay_worker', 'refund_employer', 'continue_job'];
+
+exports.resolveDispute = onCall(async ({ data, auth }) => {
+  requireAdmin(auth);
+  const { disputeId, resolution, releasePayment } = data || {};
+  // Older clients only send releasePayment.
+  const outcome = data?.outcome || (releasePayment ? 'pay_worker' : 'continue_job');
+  if (!disputeId || !resolution || !DISPUTE_OUTCOMES.includes(outcome)) {
+    throw new HttpsError(
+      'invalid-argument',
+      'disputeId, resolution and a valid outcome are required.',
+    );
+  }
+  const dispute = (await db.collection('disputes').doc(disputeId).get()).data();
+  if (!dispute) throw new HttpsError('not-found', 'Dispute not found.');
+  if (dispute.status === 'resolved') {
+    throw new HttpsError('failed-precondition', 'This dispute is already resolved.');
+  }
+  const { jobId } = dispute;
+  // Pay first: if this fails, the dispute stays open and the money stays frozen.
+  if (outcome === 'pay_worker') {
+    await releaseJobPayment(jobId, dispute.reporterId, { allowFrozen: true });
+  }
+
+  const jobRef = db.collection('jobs').doc(jobId);
+  await db.runTransaction(async (transaction) => {
+    const job = (await transaction.get(jobRef)).data() || {};
+    // Both sides can file one, and a single decision settles the job.
+    const openDisputes = await transaction.get(
+      db
+        .collection('disputes')
+        .where('jobId', '==', jobId)
+        .where('status', 'in', ['open', 'investigating']),
+    );
+    const jobChanges = { disputeStatus: 'resolved', updatedAt: FieldValue.serverTimestamp() };
+
+    if (outcome === 'refund_employer') {
+      const refund = await prepareRefund(transaction, jobId);
+      jobChanges.paymentStatus = refund();
+      jobChanges.status = 'cancelled';
+      if (job.hiredApplicationId) {
+        transaction.update(db.collection('applications').doc(job.hiredApplicationId), {
+          status: 'cancelled',
+        });
+      }
+    } else if (outcome === 'continue_job' && job.paymentStatus === 'frozen') {
+      const frozen = await transaction.get(
+        db
+          .collection('transactions')
+          .where('jobId', '==', jobId)
+          .where('type', '==', 'job_payment')
+          .where('status', '==', 'frozen'),
+      );
+      for (const payment of frozen.docs) {
+        transaction.update(payment.ref, { status: 'escrowed' });
+      }
+      jobChanges.paymentStatus = 'escrowed';
+    }
+
+    transaction.set(jobRef, jobChanges, { merge: true });
+    for (const open of openDisputes.docs) {
+      transaction.update(open.ref, {
+        status: 'resolved',
+        resolution,
+        outcome,
+        resolvedBy: auth.uid,
+        resolvedAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+    recordAudit(transaction, auth, {
+      action: 'dispute_resolved',
+      targetType: 'dispute',
+      targetId: disputeId,
+      reason: resolution,
+      details: { outcome, jobId },
+    });
+  });
+  await Promise.all(
+    [dispute.reporterId, dispute.reportedId].map((userId) =>
+      sendNotificationToUser(userId, 'Dispute resolved', resolution, {
+        type: 'dispute_resolved',
+        jobId,
+        disputeId,
+      }),
+    ),
+  );
   return { status: 'resolved' };
 });
 
-exports.updateAverageRating = onDocumentCreated('ratings/{ratingId}', async ({ data: snapshot }) => {
-  const rating = snapshot.data();
+async function refreshAverageRating(userId) {
   const ratings = await db
     .collection('ratings')
-    .where('revieweeId', '==', rating.revieweeId)
+    .where('revieweeId', '==', userId)
     .get();
   const values = ratings.docs
     .map((document) => Number(document.data().stars || 0))
     .filter((stars) => stars >= 1 && stars <= 5);
-  if (values.length === 0) return null;
-  const average = values.reduce((sum, stars) => sum + stars, 0) / values.length;
-  await db.collection('users').doc(rating.revieweeId).set(
-    {
-      averageRating: Number(average.toFixed(2)),
-      ratingCount: values.length,
-    },
+  const average = values.length
+    ? values.reduce((sum, stars) => sum + stars, 0) / values.length
+    : 0;
+  await db.collection('users').doc(userId).set(
+    { averageRating: Number(average.toFixed(2)), ratingCount: values.length },
     { merge: true },
   );
+}
+
+exports.updateAverageRating = onDocumentCreated('ratings/{ratingId}', async ({ data: snapshot }) => {
+  await refreshAverageRating(snapshot.data().revieweeId);
   return null;
 });
 
@@ -1991,3 +2125,21 @@ exports.verifyEmailOtp = onCall(async ({ data }) => {
   await db.collection('emailOtps').doc(docId).delete();
   return { verified: true, email };
 });
+
+// ===================== Back office =====================
+
+Object.assign(
+  exports,
+  require('./admin')({
+    db,
+    messaging,
+    requireAdmin,
+    recordAudit,
+    sendNotificationToUser,
+    declineOtherApplications,
+    releaseJobPayment,
+    prepareRefund,
+    settleWithdrawal,
+    refreshAverageRating,
+  }),
+);

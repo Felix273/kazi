@@ -126,7 +126,8 @@ service cloud.firestore {
 
     match /settings/{settingId} {
       allow read: if true;
-      allow write: if isAdmin();
+      // Changed through the back office functions, which keep a history.
+      allow write: if false;
     }
 
     match /emailOtps/{otpId} {
@@ -459,7 +460,14 @@ service cloud.firestore {
     }
 
     match /adminAlerts/{alertId} {
-      allow read, write: if isAdmin();
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // Back office history. Nobody can change it, admins included.
+    match /adminAudit/{entryId} {
+      allow read: if isAdmin();
+      allow write: if false;
     }
   }
 }

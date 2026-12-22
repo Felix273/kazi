@@ -514,3 +514,19 @@ for (const approved of [true, false]) {
     assert.equal(store.get('applications/job2_worker1').isVerified, undefined);
   });
 }
+
+for (const status of ['released', 'refund_due', 'refunded', 'closed']) {
+  test(`a late callback does not reopen a payment that is ${status}`, async () => {
+    goLive();
+    const { transactionId } = await hire();
+    const url = requests.stk.CallBackURL;
+    Object.assign(tx(transactionId), { status });
+    Object.assign(job(), { status: 'cancelled' });
+
+    assert.equal(await post(kazi.mpesaCallback, url, stkBody()), 200);
+
+    assert.equal(tx(transactionId).status, status);
+    assert.equal(tx(transactionId).mpesaReceiptNumber, 'RCPT1');
+    assert.equal(store.get(`adminAlerts/payment_${transactionId}`), undefined);
+  });
+}
