@@ -98,6 +98,7 @@ const hireRequest = {
   phone: '0712345678',
 };
 const employer = { auth: { uid: 'employer1', token: {} } };
+const call = (fn, data, { auth } = {}) => fn.run({ data, auth });
 const originalEnv = { ...process.env };
 const originalAxios = { get: axios.get, post: axios.post };
 
@@ -122,6 +123,8 @@ test('every export is a deployable function in africa-south1', () => {
   const entries = Object.entries(kazi);
   assert.ok(entries.length > 0);
   for (const [name, fn] of entries) {
+    // africa-south1 has no 1st generation support, so v1 functions cannot deploy.
+    assert.equal(fn.__endpoint?.platform, 'gcfv2', name);
     assert.deepEqual(fn.__endpoint?.region, ['africa-south1'], name);
   }
 });
@@ -129,7 +132,7 @@ test('every export is a deployable function in africa-south1', () => {
 for (const name of ['sendEmailOtp', 'verifyEmailOtp']) {
   test(`${name} is callable and rejects an invalid email`, async () => {
     assert.ok(kazi[name].__endpoint.callableTrigger);
-    await assert.rejects(kazi[name].run({ email: 'nope' }, {}), {
+    await assert.rejects(call(kazi[name], { email: 'nope' }, {}), {
       code: 'invalid-argument',
       message: 'Enter a valid email address.',
     });
@@ -142,7 +145,7 @@ for (const value of [undefined, '', 'false', '1']) {
     else process.env.MPESA_MOCK = value;
     const before = structuredClone(store);
 
-    await assert.rejects(kazi.mockHireApplicant.run(hireRequest, employer), {
+    await assert.rejects(call(kazi.mockHireApplicant, hireRequest, employer), {
       code: 'failed-precondition',
       message: 'Demo payments are disabled.',
     });
@@ -153,7 +156,7 @@ for (const value of [undefined, '', 'false', '1']) {
 test('demo hiring escrows the job when MPESA_MOCK is true', async () => {
   process.env.MPESA_MOCK = 'true';
 
-  const result = await kazi.mockHireApplicant.run(hireRequest, employer);
+  const result = await call(kazi.mockHireApplicant, hireRequest, employer);
 
   assert.equal(result.status, 'mock_completed');
   assert.equal(store.get('jobs/job1').status, 'hired');
@@ -167,11 +170,11 @@ test('demo hiring escrows the job when MPESA_MOCK is true', async () => {
 
 test('demo hiring still requires sign-in and job ownership', async () => {
   process.env.MPESA_MOCK = 'true';
-  await assert.rejects(kazi.mockHireApplicant.run(hireRequest, {}), {
+  await assert.rejects(call(kazi.mockHireApplicant, hireRequest, {}), {
     code: 'unauthenticated',
   });
   await assert.rejects(
-    kazi.mockHireApplicant.run(hireRequest, { auth: { uid: 'someone', token: {} } }),
+    call(kazi.mockHireApplicant, hireRequest, { auth: { uid: 'someone', token: {} } }),
     { code: 'permission-denied' },
   );
 });
@@ -241,7 +244,7 @@ const stkBody = ({ code = 0, amount = 1100, checkout = 'ws_1' } = {}) => ({
   },
 });
 
-const hire = () => kazi.initiateSTKPush.run(hireRequest, employer);
+const hire = () => call(kazi.initiateSTKPush, hireRequest, employer);
 const job = () => store.get('jobs/job1');
 const tx = (id) => store.get(`transactions/${id}`);
 
@@ -272,7 +275,7 @@ test('tampered job amounts are ignored when charging and paying out', async () =
   await post(kazi.mpesaCallback, requests.stk.CallBackURL, stkBody());
   assert.equal(job().workerEarnsKES, 950);
   Object.assign(job(), { workStatus: 'in_progress', workerEarnsKES: 100000 });
-  const released = await kazi.processJobPayment.run({ jobId: 'job1' }, employer);
+  const released = await call(kazi.processJobPayment, { jobId: 'job1' }, employer);
   assert.equal(released.amount, 950);
   assert.equal(store.get('wallets/worker1').balanceKES, 950);
 });
@@ -356,7 +359,7 @@ for (const [name, query, expected] of [
   test(`checkHirePayment settles a lost callback: ${name}`, async () => {
     goLive({ query });
     const { transactionId } = await hire();
-    const check = (caller) => kazi.checkHirePayment.run({ transactionId }, caller);
+    const check = (caller) => call(kazi.checkHirePayment, { transactionId }, caller);
     assert.deepEqual(await check(employer), { status: expected });
     await assert.rejects(check({ auth: { uid: 'other', token: {} } }), { code: 'not-found' });
   });
@@ -365,7 +368,7 @@ for (const [name, query, expected] of [
 test('a callback after checkHirePayment still records the receipt', async () => {
   goLive({ query: () => ({ data: { ResultCode: '0' } }) });
   const { transactionId } = await hire();
-  await kazi.checkHirePayment.run({ transactionId }, employer);
+  await call(kazi.checkHirePayment, { transactionId }, employer);
   assert.equal(tx(transactionId).mpesaReceiptNumber, null);
   await post(kazi.mpesaCallback, requests.stk.CallBackURL, stkBody());
   assert.equal(tx(transactionId).mpesaReceiptNumber, 'RCPT1');
@@ -376,9 +379,9 @@ test('a job is paid out once, even when a dispute re-releases it', async () => {
   await hire();
   await post(kazi.mpesaCallback, requests.stk.CallBackURL, stkBody());
   job().workStatus = 'in_progress';
-  await kazi.processJobPayment.run({ jobId: 'job1' }, employer);
+  await call(kazi.processJobPayment, { jobId: 'job1' }, employer);
   store.set('disputes/d1', { jobId: 'job1', reporterId: 'worker1', reportedId: 'employer1' });
-  await kazi.resolveDispute.run(
+  await call(kazi.resolveDispute,
     { disputeId: 'd1', resolution: 'pay', releasePayment: true },
     { auth: { uid: 'admin', token: { admin: true } } },
   );
@@ -392,14 +395,14 @@ test('demo escrow cannot become real wallet money', async () => {
   assert.equal(job().status, 'hired');
   job().workStatus = 'in_progress';
   goLive();
-  await assert.rejects(kazi.processJobPayment.run({ jobId: 'job1' }, employer), {
+  await assert.rejects(call(kazi.processJobPayment, { jobId: 'job1' }, employer), {
     code: 'failed-precondition',
   });
   assert.equal(store.has('wallets/worker1'), false);
 });
 
 const withdraw = () =>
-  kazi.initiateB2CPayout.run(
+  call(kazi.initiateB2CPayout,
     { amount: 500, phone: '0712345678' },
     { auth: { uid: 'worker1', token: {} } },
   );
@@ -432,7 +435,7 @@ test('an unknown withdrawal outcome is not refunded', async () => {
 
 test('boosts activate only after payment', async () => {
   goLive();
-  const { transactionId } = await kazi.initiateBoostPayment.run(
+  const { transactionId } = await call(kazi.initiateBoostPayment,
     { jobId: 'job1', tier: 'Basic', phone: '0712345678' },
     employer,
   );
@@ -449,13 +452,13 @@ test('getChatPartner shares only a name and photo, and only within the chat', as
   });
   store.set('users/employer1', { name: 'Shop' });
   const as = (uid, chatId = 'c1') =>
-    kazi.getChatPartner.run({ chatId }, { auth: { uid, token: {} } });
+    call(kazi.getChatPartner, { chatId }, { auth: { uid, token: {} } });
 
   assert.deepEqual(await as('employer1'), { name: 'Achieng', photoUrl: 'photo' });
   assert.deepEqual(await as('worker1'), { name: 'Shop', photoUrl: '' });
   await assert.rejects(as('stranger'), { code: 'permission-denied' });
   await assert.rejects(as('employer1', 'missing'), { code: 'permission-denied' });
-  await assert.rejects(kazi.getChatPartner.run({ chatId: 'c1' }, {}), { code: 'unauthenticated' });
+  await assert.rejects(call(kazi.getChatPartner, { chatId: 'c1' }, {}), { code: 'unauthenticated' });
 });
 
 // --- Check-in and check-out against the private pin ---
@@ -468,8 +471,8 @@ function hiredJob(withPin) {
   Object.assign(job(), { status: 'hired', hiredWorkerId: 'worker1', location: centre });
   if (withPin) store.set('jobLocations/job1', { location: pin });
 }
-const checkIn = (at) => kazi.recordCheckIn.run({ jobId: 'job1', ...at }, atWork);
-const checkOut = (at) => kazi.recordCheckOut.run({ jobId: 'job1', ...at }, atWork);
+const checkIn = (at) => call(kazi.recordCheckIn, { jobId: 'job1', ...at }, atWork);
+const checkOut = (at) => call(kazi.recordCheckOut, { jobId: 'job1', ...at }, atWork);
 
 test('check-in and check-out use the pin, not the neighborhood centre', async () => {
   goLive();

@@ -4,24 +4,31 @@ const crypto = require('node:crypto');
 
 const axios = require('axios');
 const admin = require('firebase-admin');
-const functions = require('firebase-functions/v1');
+const { FieldValue, GeoPoint, Timestamp } = require('firebase-admin/firestore');
+const { logger } = require('firebase-functions');
+const { setGlobalOptions } = require('firebase-functions/v2');
+const {
+  onDocumentCreated,
+  onDocumentUpdated,
+} = require('firebase-functions/v2/firestore');
+const { HttpsError, onCall, onRequest } = require('firebase-functions/v2/https');
 const nodemailer = require('nodemailer');
 
 admin.initializeApp();
 const db = admin.firestore();
 const messaging = admin.messaging();
 
-const REGION = 'africa-south1';
-const callable = functions.region(REGION).https;
+// This region only supports 2nd generation functions.
+setGlobalOptions({ region: 'africa-south1' });
 
-function requireAuth(context) {
-  if (!context.auth) {
-    throw new functions.https.HttpsError(
+function requireAuth(auth) {
+  if (!auth) {
+    throw new HttpsError(
       'unauthenticated',
       'You must be signed in to perform this action.',
     );
   }
-  return context.auth.uid;
+  return auth.uid;
 }
 
 function normalizePhone(value) {
@@ -31,7 +38,7 @@ function normalizePhone(value) {
     return `254${digits.substring(1)}`;
   }
   if (digits.length === 9) return `254${digits}`;
-  throw new functions.https.HttpsError(
+  throw new HttpsError(
     'invalid-argument',
     'Enter a valid Kenyan phone number.',
   );
@@ -50,7 +57,7 @@ function isMockPayments() {
 function requireMpesaConfig(keys, label = 'M-Pesa') {
   const missing = keys.filter((key) => !process.env[key]);
   if (missing.length > 0) {
-    throw new functions.https.HttpsError(
+    throw new HttpsError(
       'failed-precondition',
       `${label} is not configured. Missing: ${missing.join(', ')}`,
     );
@@ -86,7 +93,7 @@ function timestamp() {
 function jobAmounts(job) {
   const salary = Number(job.salaryKES);
   if (!Number.isFinite(salary) || salary <= 0) {
-    throw new functions.https.HttpsError(
+    throw new HttpsError(
       'failed-precondition',
       'This job does not have a valid salary.',
     );
@@ -177,7 +184,7 @@ async function sendStkPush({ paymentRef, amount, phone, reference, description }
     );
   } catch (error) {
     if (wasRejectedByMpesa(error)) throw error;
-    functions.logger.warn('STK push outcome unknown', {
+    logger.warn('STK push outcome unknown', {
       transactionId: paymentRef.id,
       error: error.message,
     });
@@ -205,7 +212,7 @@ function flagPaymentForReview(transaction, paymentRef, payment, message, receipt
       status: 'needs_review',
       reviewReason: message,
       mpesaReceiptNumber: receipt || null,
-      completedAt: admin.firestore.FieldValue.serverTimestamp(),
+      completedAt: FieldValue.serverTimestamp(),
     },
     { merge: true },
   );
@@ -216,7 +223,7 @@ function flagPaymentForReview(transaction, paymentRef, payment, message, receipt
     jobId: payment.jobId || null,
     transactionId: paymentRef.id,
     status: 'open',
-    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    createdAt: FieldValue.serverTimestamp(),
   });
 }
 
@@ -245,7 +252,7 @@ async function sendNotificationToUser(userId, title, body, data = {}) {
     body,
     data,
     read: false,
-    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    createdAt: FieldValue.serverTimestamp(),
   });
   if (!token) return;
   try {
@@ -258,7 +265,7 @@ async function sendNotificationToUser(userId, title, body, data = {}) {
       android: { priority: 'high' },
     });
   } catch (error) {
-    functions.logger.warn('FCM send failed', { userId, error: error.message });
+    logger.warn('FCM send failed', { userId, error: error.message });
   }
 }
 
@@ -273,7 +280,7 @@ async function declineOtherApplications(jobId, selectedApplicationId) {
     if (document.id !== selectedApplicationId) {
       batch.update(document.ref, {
         status: 'declined',
-        declinedAt: admin.firestore.FieldValue.serverTimestamp(),
+        declinedAt: FieldValue.serverTimestamp(),
       });
     }
   }
@@ -323,24 +330,24 @@ async function finalizeHiring({ jobId, applicationId, transactionId, receipt }) 
       hiredWorkerId: application.workerId,
       hiredWorkerName: application.workerName || 'Worker',
       hiredApplicationId: applicationId,
-      hiredAt: admin.firestore.FieldValue.serverTimestamp(),
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      hiredAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
       employerPaysKES: payment.amount,
       workerEarnsKES: payment.workerEarns,
       platformFeeKES: payment.platformFee,
-      pendingWorkerId: admin.firestore.FieldValue.delete(),
-      pendingTransactionId: admin.firestore.FieldValue.delete(),
+      pendingWorkerId: FieldValue.delete(),
+      pendingTransactionId: FieldValue.delete(),
     });
     transaction.update(applicationRef, {
       status: 'accepted',
-      acceptedAt: admin.firestore.FieldValue.serverTimestamp(),
+      acceptedAt: FieldValue.serverTimestamp(),
     });
     transaction.set(
       transactionRef,
       {
         status: 'escrowed',
         mpesaReceiptNumber: receipt || null,
-        completedAt: admin.firestore.FieldValue.serverTimestamp(),
+        completedAt: FieldValue.serverTimestamp(),
       },
       { merge: true },
     );
@@ -355,8 +362,8 @@ async function finalizeHiring({ jobId, applicationId, transactionId, receipt }) 
         employerId: job.employerId,
         workerId: application.workerId,
         participantIds: [job.employerId, application.workerId],
-        createdAt: admin.firestore.FieldValue.serverTimestamp(),
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
       },
       { merge: true },
     );
@@ -400,9 +407,9 @@ async function revertFailedHiring(transactionData, resultDescription) {
       transaction.update(jobRef, {
         status: 'open',
         paymentStatus: 'failed',
-        pendingWorkerId: admin.firestore.FieldValue.delete(),
-        pendingTransactionId: admin.firestore.FieldValue.delete(),
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        pendingWorkerId: FieldValue.delete(),
+        pendingTransactionId: FieldValue.delete(),
+        updatedAt: FieldValue.serverTimestamp(),
       });
       transaction.update(applicationRef, { status: 'pending' });
     }
@@ -411,18 +418,18 @@ async function revertFailedHiring(transactionData, resultDescription) {
       {
         status: 'failed',
         failureReason: resultDescription || 'M-Pesa payment failed.',
-        completedAt: admin.firestore.FieldValue.serverTimestamp(),
+        completedAt: FieldValue.serverTimestamp(),
       },
       { merge: true },
     );
   });
 }
 
-exports.initiateSTKPush = callable.onCall(async (data, context) => {
-  const employerId = requireAuth(context);
+exports.initiateSTKPush = onCall(async ({ data, auth }) => {
+  const employerId = requireAuth(auth);
   const { jobId, applicationId, workerId } = data || {};
   if (!jobId || !applicationId || !workerId) {
-    throw new functions.https.HttpsError(
+    throw new HttpsError(
       'invalid-argument',
       'jobId, applicationId and workerId are required.',
     );
@@ -439,24 +446,24 @@ exports.initiateSTKPush = callable.onCall(async (data, context) => {
       transaction.get(applicationRef),
     ]);
     if (!jobSnapshot.exists || !applicationSnapshot.exists) {
-      throw new functions.https.HttpsError('not-found', 'Job or application not found.');
+      throw new HttpsError('not-found', 'Job or application not found.');
     }
     const job = jobSnapshot.data();
     const application = applicationSnapshot.data();
     if (job.employerId !== employerId) {
-      throw new functions.https.HttpsError('permission-denied', 'You do not own this job.');
+      throw new HttpsError('permission-denied', 'You do not own this job.');
     }
     if (job.status !== 'open') {
-      throw new functions.https.HttpsError(
+      throw new HttpsError(
         'failed-precondition',
         'This job is not open for hiring.',
       );
     }
     if (application.jobId !== jobId || application.workerId !== workerId) {
-      throw new functions.https.HttpsError('invalid-argument', 'Application mismatch.');
+      throw new HttpsError('invalid-argument', 'Application mismatch.');
     }
     if (application.status !== 'pending') {
-      throw new functions.https.HttpsError(
+      throw new HttpsError(
         'failed-precondition',
         'This application is no longer pending.',
       );
@@ -469,7 +476,7 @@ exports.initiateSTKPush = callable.onCall(async (data, context) => {
       paymentStatus: 'pending',
       pendingWorkerId: workerId,
       pendingTransactionId: paymentRef.id,
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
     });
     transaction.update(applicationRef, { status: 'payment_pending' });
     transaction.set(paymentRef, {
@@ -485,7 +492,7 @@ exports.initiateSTKPush = callable.onCall(async (data, context) => {
       phone,
       status: 'pending',
       ...(isMockPayments() ? { isDemo: true } : {}),
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      createdAt: FieldValue.serverTimestamp(),
     });
     return { amount };
   });
@@ -510,13 +517,13 @@ exports.initiateSTKPush = callable.onCall(async (data, context) => {
     });
     return { status: 'pending', transactionId: paymentRef.id };
   } catch (error) {
-    functions.logger.error('STK push failed', error.response?.data || error.message);
+    logger.error('STK push failed', error.response?.data || error.message);
     await revertFailedHiring(
       { id: paymentRef.id, jobId, applicationId },
       error.response?.data?.errorMessage || error.message,
     );
-    if (error instanceof functions.https.HttpsError) throw error;
-    throw new functions.https.HttpsError(
+    if (error instanceof HttpsError) throw error;
+    throw new HttpsError(
       'internal',
       error.response?.data?.errorMessage || 'M-Pesa request failed.',
     );
@@ -526,16 +533,16 @@ exports.initiateSTKPush = callable.onCall(async (data, context) => {
 // Lets the employer's app settle a payment whose callback is late or lost.
 const UNCONFIRMED_PAYMENT_TTL_MS = 10 * 60 * 1000;
 
-exports.checkHirePayment = callable.onCall(async (data, context) => {
-  const employerId = requireAuth(context);
+exports.checkHirePayment = onCall(async ({ data, auth }) => {
+  const employerId = requireAuth(auth);
   const transactionId = data?.transactionId;
   if (typeof transactionId !== 'string' || !/^[\w-]+$/.test(transactionId)) {
-    throw new functions.https.HttpsError('invalid-argument', 'transactionId is required.');
+    throw new HttpsError('invalid-argument', 'transactionId is required.');
   }
   const paymentRef = db.collection('transactions').doc(transactionId);
   const payment = (await paymentRef.get()).data();
   if (!payment || payment.type !== 'job_payment' || payment.employerId !== employerId) {
-    throw new functions.https.HttpsError('not-found', 'Payment not found.');
+    throw new HttpsError('not-found', 'Payment not found.');
   }
   if (payment.status !== 'pending') return { status: payment.status };
 
@@ -566,7 +573,7 @@ exports.checkHirePayment = callable.onCall(async (data, context) => {
       result = response.data;
     } catch (error) {
       // Daraja answers with an HTTP error while the prompt is still open.
-      functions.logger.info('STK query has no result yet', {
+      logger.info('STK query has no result yet', {
         transactionId,
         error: error.response?.data?.errorMessage || error.message,
       });
@@ -583,18 +590,18 @@ exports.checkHirePayment = callable.onCall(async (data, context) => {
   return { status: (await paymentRef.get()).data().status };
 });
 
-exports.mockHireApplicant = callable.onCall(async (data, context) => {
-  const employerId = requireAuth(context);
+exports.mockHireApplicant = onCall(async ({ data, auth }) => {
+  const employerId = requireAuth(auth);
   // This path escrows a job without charging anyone, so it must never run live.
   if (!isMockPayments()) {
-    throw new functions.https.HttpsError(
+    throw new HttpsError(
       'failed-precondition',
       'Demo payments are disabled.',
     );
   }
   const { jobId, applicationId, workerId } = data || {};
   if (!jobId || !applicationId || !workerId) {
-    throw new functions.https.HttpsError(
+    throw new HttpsError(
       'invalid-argument',
       'jobId, applicationId and workerId are required.',
     );
@@ -611,7 +618,7 @@ exports.mockHireApplicant = callable.onCall(async (data, context) => {
       transaction.get(applicationRef),
     ]);
     if (!jobSnapshot.exists || !applicationSnapshot.exists) {
-      throw new functions.https.HttpsError(
+      throw new HttpsError(
         'not-found',
         'Job or application not found.',
       );
@@ -619,25 +626,25 @@ exports.mockHireApplicant = callable.onCall(async (data, context) => {
     const job = jobSnapshot.data();
     const application = applicationSnapshot.data();
     if (job.employerId !== employerId) {
-      throw new functions.https.HttpsError(
+      throw new HttpsError(
         'permission-denied',
         'You do not own this job.',
       );
     }
     if (job.status !== 'open') {
-      throw new functions.https.HttpsError(
+      throw new HttpsError(
         'failed-precondition',
         'This job is not open for hiring.',
       );
     }
     if (application.jobId !== jobId || application.workerId !== workerId) {
-      throw new functions.https.HttpsError(
+      throw new HttpsError(
         'invalid-argument',
         'Application mismatch.',
       );
     }
     if (application.status !== 'pending') {
-      throw new functions.https.HttpsError(
+      throw new HttpsError(
         'failed-precondition',
         'This application is no longer pending.',
       );
@@ -651,12 +658,12 @@ exports.mockHireApplicant = callable.onCall(async (data, context) => {
       hiredWorkerId: workerId,
       hiredWorkerName: application.workerName || 'Worker',
       hiredApplicationId: applicationId,
-      hiredAt: admin.firestore.FieldValue.serverTimestamp(),
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      hiredAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
     });
     transaction.update(applicationRef, {
       status: 'accepted',
-      acceptedAt: admin.firestore.FieldValue.serverTimestamp(),
+      acceptedAt: FieldValue.serverTimestamp(),
     });
     transaction.set(paymentRef, {
       userId: employerId,
@@ -671,8 +678,8 @@ exports.mockHireApplicant = callable.onCall(async (data, context) => {
       phone,
       status: 'escrowed',
       mpesaReceiptNumber: `DEMO-${Date.now()}`,
-      completedAt: admin.firestore.FieldValue.serverTimestamp(),
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      completedAt: FieldValue.serverTimestamp(),
+      createdAt: FieldValue.serverTimestamp(),
       isDemo: true,
     });
     transaction.set(
@@ -682,8 +689,8 @@ exports.mockHireApplicant = callable.onCall(async (data, context) => {
         employerId,
         workerId,
         participantIds: [employerId, workerId],
-        createdAt: admin.firestore.FieldValue.serverTimestamp(),
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
       },
       { merge: true },
     );
@@ -727,17 +734,17 @@ async function settlePayment(payment, { success, receipt, reason }) {
       transaction.update(paymentRef, {
         status: 'failed',
         failureReason: reason || 'M-Pesa payment failed.',
-        completedAt: admin.firestore.FieldValue.serverTimestamp(),
+        completedAt: FieldValue.serverTimestamp(),
       });
     });
   }
 }
 
-exports.mpesaCallback = functions.region(REGION).https.onRequest(async (req, res) => {
+exports.mpesaCallback = onRequest(async (req, res) => {
   try {
     const payment = await verifiedCallbackPayment(req, ['job_payment', 'boost']);
     if (!payment) {
-      functions.logger.warn('Rejected unverified STK callback');
+      logger.warn('Rejected unverified STK callback');
       res.status(403).json({ ResultCode: 1, ResultDesc: 'Forbidden' });
       return;
     }
@@ -778,7 +785,7 @@ exports.mpesaCallback = functions.region(REGION).https.onRequest(async (req, res
     }
     res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted' });
   } catch (error) {
-    functions.logger.error('M-Pesa callback failed', error);
+    logger.error('M-Pesa callback failed', error);
     res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted with internal error' });
   }
 });
@@ -809,12 +816,12 @@ async function getWorkSite(jobId, job, getDocument = (ref) => ref.get()) {
   };
 }
 
-exports.recordCheckIn = callable.onCall(async (data, context) => {
-  const workerId = requireAuth(context);
+exports.recordCheckIn = onCall(async ({ data, auth }) => {
+  const workerId = requireAuth(auth);
   const { jobId, latitude, longitude } = data || {};
   const userLocation = { latitude: Number(latitude), longitude: Number(longitude) };
   if (!jobId || !Number.isFinite(userLocation.latitude) || !Number.isFinite(userLocation.longitude)) {
-    throw new functions.https.HttpsError('invalid-argument', 'Valid location is required.');
+    throw new HttpsError('invalid-argument', 'Valid location is required.');
   }
 
   const jobRef = db.collection('jobs').doc(jobId);
@@ -822,11 +829,11 @@ exports.recordCheckIn = callable.onCall(async (data, context) => {
   const result = await db.runTransaction(async (transaction) => {
     const jobSnapshot = await transaction.get(jobRef);
     if (!jobSnapshot.exists) {
-      throw new functions.https.HttpsError('not-found', 'Job not found.');
+      throw new HttpsError('not-found', 'Job not found.');
     }
     const job = jobSnapshot.data();
     if (job.status !== 'hired' || job.hiredWorkerId !== workerId) {
-      throw new functions.https.HttpsError(
+      throw new HttpsError(
         'permission-denied',
         'You are not the hired worker for this job.',
       );
@@ -841,7 +848,7 @@ exports.recordCheckIn = callable.onCall(async (data, context) => {
     const site = await getWorkSite(jobId, job, (ref) => transaction.get(ref));
     const proximity = distanceKm(userLocation, site.location);
     if (proximity > 0.6) {
-      throw new functions.https.HttpsError(
+      throw new HttpsError(
         'failed-precondition',
         `You are ${(proximity * 1000).toFixed(0)} metres from the job location.${site.hint}`,
       );
@@ -854,8 +861,8 @@ exports.recordCheckIn = callable.onCall(async (data, context) => {
       applicationRef,
       {
         status: 'in_progress',
-        checkInTime: admin.firestore.FieldValue.serverTimestamp(),
-        checkInLocation: new admin.firestore.GeoPoint(
+        checkInTime: FieldValue.serverTimestamp(),
+        checkInLocation: new GeoPoint(
           userLocation.latitude,
           userLocation.longitude,
         ),
@@ -864,18 +871,18 @@ exports.recordCheckIn = callable.onCall(async (data, context) => {
     );
     transaction.update(jobRef, {
       workStatus: 'in_progress',
-      checkInTime: admin.firestore.FieldValue.serverTimestamp(),
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      checkInTime: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
     });
     transaction.set(checkinRef, {
       jobId,
       workerId,
       type: 'check_in',
-      location: new admin.firestore.GeoPoint(
+      location: new GeoPoint(
         userLocation.latitude,
         userLocation.longitude,
       ),
-      timestamp: admin.firestore.FieldValue.serverTimestamp(),
+      timestamp: FieldValue.serverTimestamp(),
     });
     return {
       employerId: job.employerId,
@@ -901,11 +908,11 @@ async function releaseJobPayment(jobId, actorId) {
   return db.runTransaction(async (transaction) => {
     const jobSnapshot = await transaction.get(jobRef);
     if (!jobSnapshot.exists) {
-      throw new functions.https.HttpsError('not-found', 'Job not found.');
+      throw new HttpsError('not-found', 'Job not found.');
     }
     const job = jobSnapshot.data();
     if (![job.hiredWorkerId, job.employerId].includes(actorId)) {
-      throw new functions.https.HttpsError('permission-denied', 'Not a job participant.');
+      throw new HttpsError('permission-denied', 'Not a job participant.');
     }
     const earningSnapshot = await transaction.get(earningRef);
     if (earningSnapshot.exists) {
@@ -916,7 +923,7 @@ async function releaseJobPayment(jobId, actorId) {
       return { amount: Number(earningSnapshot.data().amount), alreadyReleased: true, job };
     }
     if (job.paymentStatus !== 'escrowed') {
-      throw new functions.https.HttpsError(
+      throw new HttpsError(
         'failed-precondition',
         'Job payment is not held in escrow.',
       );
@@ -932,7 +939,7 @@ async function releaseJobPayment(jobId, actorId) {
     );
     const payment = paymentsSnapshot.docs[0]?.data();
     if (!payment || payment.workerId !== workerId) {
-      throw new functions.https.HttpsError(
+      throw new HttpsError(
         'failed-precondition',
         'No payment was received for this job.',
       );
@@ -940,7 +947,7 @@ async function releaseJobPayment(jobId, actorId) {
     const isDemo =
       payment.isDemo || /^(MOCK|DEMO)-/.test(payment.mpesaReceiptNumber || '');
     if (isDemo && !isMockPayments()) {
-      throw new functions.https.HttpsError(
+      throw new HttpsError(
         'failed-precondition',
         'This job was hired with a demo payment, so there is no money to release.',
       );
@@ -959,7 +966,7 @@ async function releaseJobPayment(jobId, actorId) {
         userId: workerId,
         balanceKES: currentBalance + amount,
         totalEarnedKES: totalEarned + amount,
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
       },
       { merge: true },
     );
@@ -972,18 +979,18 @@ async function releaseJobPayment(jobId, actorId) {
       amount,
       description: `Payment for ${job.title || 'job'}`,
       status: 'completed',
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      createdAt: FieldValue.serverTimestamp(),
     });
     transaction.update(jobRef, {
       status: 'completed',
       workStatus: 'completed',
       paymentStatus: 'released',
-      completedAt: admin.firestore.FieldValue.serverTimestamp(),
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      completedAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
     });
     transaction.set(
       userRef,
-      { totalJobsCompleted: admin.firestore.FieldValue.increment(1) },
+      { totalJobsCompleted: FieldValue.increment(1) },
       { merge: true },
     );
     if (job.hiredApplicationId) {
@@ -991,7 +998,7 @@ async function releaseJobPayment(jobId, actorId) {
         db.collection('applications').doc(job.hiredApplicationId),
         {
           status: 'completed',
-          completedAt: admin.firestore.FieldValue.serverTimestamp(),
+          completedAt: FieldValue.serverTimestamp(),
         },
         { merge: true },
       );
@@ -1000,8 +1007,8 @@ async function releaseJobPayment(jobId, actorId) {
   });
 }
 
-exports.recordCheckOut = callable.onCall(async (data, context) => {
-  const workerId = requireAuth(context);
+exports.recordCheckOut = onCall(async ({ data, auth }) => {
+  const workerId = requireAuth(auth);
   const { jobId, latitude, longitude } = data || {};
   const userLocation = { latitude: Number(latitude), longitude: Number(longitude) };
   if (
@@ -1009,7 +1016,7 @@ exports.recordCheckOut = callable.onCall(async (data, context) => {
     !Number.isFinite(userLocation.latitude) ||
     !Number.isFinite(userLocation.longitude)
   ) {
-    throw new functions.https.HttpsError(
+    throw new HttpsError(
       'invalid-argument',
       'jobId and a valid location are required.',
     );
@@ -1019,10 +1026,10 @@ exports.recordCheckOut = callable.onCall(async (data, context) => {
 
   const jobSnapshot = await jobRef.get();
   if (!jobSnapshot.exists || jobSnapshot.data().hiredWorkerId !== workerId) {
-    throw new functions.https.HttpsError('permission-denied', 'Not the hired worker.');
+    throw new HttpsError('permission-denied', 'Not the hired worker.');
   }
   if (jobSnapshot.data().workStatus !== 'in_progress') {
-    throw new functions.https.HttpsError(
+    throw new HttpsError(
       'failed-precondition',
       'Check in before checking out.',
     );
@@ -1030,7 +1037,7 @@ exports.recordCheckOut = callable.onCall(async (data, context) => {
   const job = jobSnapshot.data();
   const site = await getWorkSite(jobId, job);
   if (distanceKm(userLocation, site.location) > 0.8) {
-    throw new functions.https.HttpsError(
+    throw new HttpsError(
       'failed-precondition',
       'You are too far from the job location to check out.',
     );
@@ -1040,8 +1047,8 @@ exports.recordCheckOut = callable.onCall(async (data, context) => {
     jobId,
     workerId,
     type: 'check_out',
-    location: new admin.firestore.GeoPoint(userLocation.latitude, userLocation.longitude),
-    timestamp: admin.firestore.FieldValue.serverTimestamp(),
+    location: new GeoPoint(userLocation.latitude, userLocation.longitude),
+    timestamp: FieldValue.serverTimestamp(),
   });
   const released = await releaseJobPayment(jobId, workerId);
   await sendNotificationToUser(
@@ -1059,25 +1066,25 @@ exports.recordCheckOut = callable.onCall(async (data, context) => {
   return { status: 'completed', amount: released.amount };
 });
 
-exports.processJobPayment = callable.onCall(async (data, context) => {
-  const userId = requireAuth(context);
+exports.processJobPayment = onCall(async ({ data, auth }) => {
+  const userId = requireAuth(auth);
   const { jobId } = data || {};
   if (!jobId) {
-    throw new functions.https.HttpsError('invalid-argument', 'jobId is required.');
+    throw new HttpsError('invalid-argument', 'jobId is required.');
   }
   const jobSnapshot = await db.collection('jobs').doc(jobId).get();
   if (!jobSnapshot.exists) {
-    throw new functions.https.HttpsError('not-found', 'Job not found.');
+    throw new HttpsError('not-found', 'Job not found.');
   }
   const job = jobSnapshot.data();
   if (job.employerId !== userId) {
-    throw new functions.https.HttpsError(
+    throw new HttpsError(
       'permission-denied',
       'Only the employer can manually release this payment.',
     );
   }
   if (job.workStatus !== 'in_progress') {
-    throw new functions.https.HttpsError(
+    throw new HttpsError(
       'failed-precondition',
       'Work must be in progress before payment can be released.',
     );
@@ -1086,12 +1093,12 @@ exports.processJobPayment = callable.onCall(async (data, context) => {
   return { status: 'released', amount: result.amount };
 });
 
-exports.initiateB2CPayout = callable.onCall(async (data, context) => {
-  const workerId = requireAuth(context);
+exports.initiateB2CPayout = onCall(async ({ data, auth }) => {
+  const workerId = requireAuth(auth);
   const amount = Math.round(Number(data?.amount || 0));
   const phone = normalizePhone(data?.phone);
   if (amount < 50) {
-    throw new functions.https.HttpsError(
+    throw new HttpsError(
       'invalid-argument',
       'Minimum withdrawal is KES 50.',
     );
@@ -1103,7 +1110,7 @@ exports.initiateB2CPayout = callable.onCall(async (data, context) => {
     const walletSnapshot = await transaction.get(walletRef);
     const balance = Number(walletSnapshot.data()?.balanceKES || 0);
     if (balance < amount) {
-      throw new functions.https.HttpsError(
+      throw new HttpsError(
         'failed-precondition',
         'Insufficient wallet balance.',
       );
@@ -1113,8 +1120,8 @@ exports.initiateB2CPayout = callable.onCall(async (data, context) => {
       {
         userId: workerId,
         balanceKES: balance - amount,
-        pendingWithdrawal: admin.firestore.FieldValue.increment(amount),
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        pendingWithdrawal: FieldValue.increment(amount),
+        updatedAt: FieldValue.serverTimestamp(),
       },
       { merge: true },
     );
@@ -1125,9 +1132,9 @@ exports.initiateB2CPayout = callable.onCall(async (data, context) => {
       amount,
       phone,
       status: isMockPayments() ? 'completed' : 'processing',
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      createdAt: FieldValue.serverTimestamp(),
       ...(isMockPayments()
-        ? { completedAt: admin.firestore.FieldValue.serverTimestamp() }
+        ? { completedAt: FieldValue.serverTimestamp() }
         : {}),
     });
   });
@@ -1135,8 +1142,8 @@ exports.initiateB2CPayout = callable.onCall(async (data, context) => {
   if (isMockPayments()) {
     await walletRef.set(
       {
-        pendingWithdrawal: admin.firestore.FieldValue.increment(-amount),
-        totalWithdrawnKES: admin.firestore.FieldValue.increment(amount),
+        pendingWithdrawal: FieldValue.increment(-amount),
+        totalWithdrawnKES: FieldValue.increment(amount),
       },
       { merge: true },
     );
@@ -1156,8 +1163,8 @@ exports.initiateB2CPayout = callable.onCall(async (data, context) => {
       transaction.set(
         walletRef,
         {
-          balanceKES: admin.firestore.FieldValue.increment(amount),
-          pendingWithdrawal: admin.firestore.FieldValue.increment(-amount),
+          balanceKES: FieldValue.increment(amount),
+          pendingWithdrawal: FieldValue.increment(-amount),
         },
         { merge: true },
       );
@@ -1166,7 +1173,7 @@ exports.initiateB2CPayout = callable.onCall(async (data, context) => {
         failureReason: `Missing configuration: ${missing.join(', ')}`,
       });
     });
-    throw new functions.https.HttpsError(
+    throw new HttpsError(
       'failed-precondition',
       `B2C is not configured. Missing: ${missing.join(', ')}`,
     );
@@ -1212,7 +1219,7 @@ exports.initiateB2CPayout = callable.onCall(async (data, context) => {
     if (requestSent && !wasRejectedByMpesa(error)) {
       // The payout may have gone through. Refunding now could pay twice, so wait
       // for the result callback.
-      functions.logger.error('B2C outcome unknown', {
+      logger.error('B2C outcome unknown', {
         transactionId: payoutRef.id,
         error: error.message,
       });
@@ -1222,8 +1229,8 @@ exports.initiateB2CPayout = callable.onCall(async (data, context) => {
       transaction.set(
         walletRef,
         {
-          balanceKES: admin.firestore.FieldValue.increment(amount),
-          pendingWithdrawal: admin.firestore.FieldValue.increment(-amount),
+          balanceKES: FieldValue.increment(amount),
+          pendingWithdrawal: FieldValue.increment(-amount),
         },
         { merge: true },
       );
@@ -1232,14 +1239,14 @@ exports.initiateB2CPayout = callable.onCall(async (data, context) => {
         failureReason: error.message,
       });
     });
-    throw new functions.https.HttpsError('internal', 'B2C request failed.');
+    throw new HttpsError('internal', 'B2C request failed.');
   }
 });
 
 async function completeB2C(req, res, isTimeout) {
   const verified = await verifiedCallbackPayment(req, ['withdrawal']);
   if (!verified) {
-    functions.logger.warn('Rejected unverified B2C callback');
+    logger.warn('Rejected unverified B2C callback');
     res.status(403).json({ ResultCode: 1, ResultDesc: 'Forbidden' });
     return;
   }
@@ -1265,16 +1272,16 @@ async function completeB2C(req, res, isTimeout) {
     transaction.update(payoutRef, {
       status: success ? 'completed' : 'failed',
       resultDescription: body.ResultDesc || (isTimeout ? 'Timed out' : 'Failed'),
-      completedAt: admin.firestore.FieldValue.serverTimestamp(),
+      completedAt: FieldValue.serverTimestamp(),
     });
     transaction.set(
       db.collection('wallets').doc(payout.workerId),
       {
-        pendingWithdrawal: admin.firestore.FieldValue.increment(-payout.amount),
+        pendingWithdrawal: FieldValue.increment(-payout.amount),
         ...(success
-          ? { totalWithdrawnKES: admin.firestore.FieldValue.increment(payout.amount) }
-          : { balanceKES: admin.firestore.FieldValue.increment(payout.amount) }),
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          ? { totalWithdrawnKES: FieldValue.increment(payout.amount) }
+          : { balanceKES: FieldValue.increment(payout.amount) }),
+        updatedAt: FieldValue.serverTimestamp(),
       },
       { merge: true },
     );
@@ -1282,11 +1289,11 @@ async function completeB2C(req, res, isTimeout) {
   res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted' });
 }
 
-exports.mpesaB2CResult = functions.region(REGION).https.onRequest(async (req, res) => {
+exports.mpesaB2CResult = onRequest(async (req, res) => {
   await completeB2C(req, res, false);
 });
 
-exports.mpesaB2CTimeout = functions.region(REGION).https.onRequest(async (req, res) => {
+exports.mpesaB2CTimeout = onRequest(async (req, res) => {
   await completeB2C(req, res, true);
 });
 
@@ -1308,10 +1315,10 @@ async function finalizeBoost(payment, receipt) {
     transaction.update(db.collection('jobs').doc(payment.jobId), {
       isBoosted: true,
       boostTier: payment.tier,
-      boostExpiresAt: admin.firestore.Timestamp.fromDate(
+      boostExpiresAt: Timestamp.fromDate(
         new Date(Date.now() + tierConfig.milliseconds),
       ),
-      boostedAt: admin.firestore.FieldValue.serverTimestamp(),
+      boostedAt: FieldValue.serverTimestamp(),
       boostAmountKES: payment.amount,
     });
     transaction.set(
@@ -1319,7 +1326,7 @@ async function finalizeBoost(payment, receipt) {
       {
         status: 'completed',
         mpesaReceiptNumber: receipt || null,
-        completedAt: admin.firestore.FieldValue.serverTimestamp(),
+        completedAt: FieldValue.serverTimestamp(),
       },
       { merge: true },
     );
@@ -1355,23 +1362,23 @@ async function finalizeBoost(payment, receipt) {
   }
 }
 
-exports.initiateBoostPayment = callable.onCall(async (data, context) => {
-  const employerId = requireAuth(context);
+exports.initiateBoostPayment = onCall(async ({ data, auth }) => {
+  const employerId = requireAuth(auth);
   const { jobId, tier } = data || {};
   const config = BOOST_TIERS[tier];
   if (!jobId || !config) {
-    throw new functions.https.HttpsError('invalid-argument', 'Invalid job or boost tier.');
+    throw new HttpsError('invalid-argument', 'Invalid job or boost tier.');
   }
   const jobSnapshot = await db.collection('jobs').doc(jobId).get();
   if (!jobSnapshot.exists) {
-    throw new functions.https.HttpsError('not-found', 'Job not found.');
+    throw new HttpsError('not-found', 'Job not found.');
   }
   const job = jobSnapshot.data();
   if (job.employerId !== employerId) {
-    throw new functions.https.HttpsError('permission-denied', 'You do not own this job.');
+    throw new HttpsError('permission-denied', 'You do not own this job.');
   }
   if (job.status !== 'open') {
-    throw new functions.https.HttpsError('failed-precondition', 'Only open jobs can be boosted.');
+    throw new HttpsError('failed-precondition', 'Only open jobs can be boosted.');
   }
   const userSnapshot = await db.collection('users').doc(employerId).get();
   const phone = normalizePhone(data.phone || userSnapshot.data()?.phone);
@@ -1386,7 +1393,7 @@ exports.initiateBoostPayment = callable.onCall(async (data, context) => {
     amount: config.amount,
     phone,
     status: 'pending',
-    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    createdAt: FieldValue.serverTimestamp(),
   };
   await paymentRef.set(payment);
 
@@ -1409,26 +1416,26 @@ exports.initiateBoostPayment = callable.onCall(async (data, context) => {
       { status: 'failed', failureReason: error.message },
       { merge: true },
     );
-    throw new functions.https.HttpsError('internal', 'Boost payment request failed.');
+    throw new HttpsError('internal', 'Boost payment request failed.');
   }
 });
 
-exports.sendNotification = callable.onCall(async (data, context) => {
-  const callerId = requireAuth(context);
+exports.sendNotification = onCall(async ({ data, auth }) => {
+  const callerId = requireAuth(auth);
   const { userId, title, message, type, jobId } = data || {};
   if (!userId || !message) {
-    throw new functions.https.HttpsError('invalid-argument', 'userId and message are required.');
+    throw new HttpsError('invalid-argument', 'userId and message are required.');
   }
   if (jobId) {
     const job = (await db.collection('jobs').doc(jobId).get()).data();
     if (!job || ![job.employerId, job.hiredWorkerId].includes(callerId)) {
-      throw new functions.https.HttpsError('permission-denied', 'Not a job participant.');
+      throw new HttpsError('permission-denied', 'Not a job participant.');
     }
     if (![job.employerId, job.hiredWorkerId].includes(userId)) {
-      throw new functions.https.HttpsError('permission-denied', 'Invalid notification recipient.');
+      throw new HttpsError('permission-denied', 'Invalid notification recipient.');
     }
-  } else if (callerId !== userId && context.auth.token.admin !== true) {
-    throw new functions.https.HttpsError('permission-denied', 'Not allowed.');
+  } else if (callerId !== userId && auth.token.admin !== true) {
+    throw new HttpsError('permission-denied', 'Not allowed.');
   }
   await sendNotificationToUser(
     userId,
@@ -1439,10 +1446,10 @@ exports.sendNotification = callable.onCall(async (data, context) => {
   return { success: true };
 });
 
-exports.sendBulkNotification = callable.onCall(async (data, context) => {
-  requireAuth(context);
-  if (context.auth.token.admin !== true) {
-    throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
+exports.sendBulkNotification = onCall(async ({ data, auth }) => {
+  requireAuth(auth);
+  if (auth.token.admin !== true) {
+    throw new HttpsError('permission-denied', 'Admin access required.');
   }
   const tokens = Array.isArray(data?.tokens) ? data.tokens.slice(0, 500) : [];
   if (tokens.length === 0) return { successCount: 0, failureCount: 0 };
@@ -1456,8 +1463,8 @@ exports.sendBulkNotification = callable.onCall(async (data, context) => {
   return { successCount: response.successCount, failureCount: response.failureCount };
 });
 
-exports.alertAdmin = callable.onCall(async (data, context) => {
-  const userId = requireAuth(context);
+exports.alertAdmin = onCall(async ({ data, auth }) => {
+  const userId = requireAuth(auth);
   const alertRef = await db.collection('adminAlerts').add({
     userId,
     type: data?.type || 'general',
@@ -1465,116 +1472,110 @@ exports.alertAdmin = callable.onCall(async (data, context) => {
     jobId: data?.jobId || null,
     disputeId: data?.disputeId || null,
     status: 'open',
-    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    createdAt: FieldValue.serverTimestamp(),
   });
   return { alertId: alertRef.id };
 });
 
-exports.notifyNearbyJobSeekers = functions
-  .region(REGION)
-  .firestore.document('jobs/{jobId}')
-  .onCreate(async (snapshot, context) => {
-    const job = snapshot.data();
-    if (job.status !== 'open') return null;
-    const workers = await db
-      .collection('users')
-      .where('role', '==', 'jobseeker')
-      .where('isAvailable', '==', true)
-      .limit(500)
-      .get();
-    const jobLocation = job.location;
-    const tokens = workers.docs
-      .map((document) => document.data())
-      .filter((worker) => {
-        if (!worker.fcmToken) return false;
-        if (worker.enableJobAlerts === false) return false;
-        if (worker.notificationSettings?.newJobs === false) return false;
-        if (!jobLocation) return false;
+exports.notifyNearbyJobSeekers = onDocumentCreated('jobs/{jobId}', async ({ data: snapshot, params }) => {
+  const job = snapshot.data();
+  if (job.status !== 'open') return null;
+  const workers = await db
+    .collection('users')
+    .where('role', '==', 'jobseeker')
+    .where('isAvailable', '==', true)
+    .limit(500)
+    .get();
+  const jobLocation = job.location;
+  const tokens = workers.docs
+    .map((document) => document.data())
+    .filter((worker) => {
+      if (!worker.fcmToken) return false;
+      if (worker.enableJobAlerts === false) return false;
+      if (worker.notificationSettings?.newJobs === false) return false;
+      if (!jobLocation) return false;
 
-        const maxRadius = Number(worker.preferredRadiusKm || 10.0);
+      const maxRadius = Number(worker.preferredRadiusKm || 10.0);
 
-        // Neighborhood matching fallback or GPS distance matching
-        if (
-          worker.neighborhood &&
-          job.neighborhood &&
-          worker.neighborhood.toLowerCase().trim() === job.neighborhood.toLowerCase().trim()
-        ) {
-          return true;
-        }
+      // Neighborhood matching fallback or GPS distance matching
+      if (
+        worker.neighborhood &&
+        job.neighborhood &&
+        worker.neighborhood.toLowerCase().trim() === job.neighborhood.toLowerCase().trim()
+      ) {
+        return true;
+      }
 
-        const latitude = Number(worker.lat);
-        const longitude = Number(worker.lng);
-        if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return false;
+      const latitude = Number(worker.lat);
+      const longitude = Number(worker.lng);
+      if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return false;
 
-        return distanceKm(
-          { latitude, longitude },
-          { latitude: jobLocation.latitude, longitude: jobLocation.longitude },
-        ) <= maxRadius;
-      })
-      .map((worker) => worker.fcmToken);
+      return distanceKm(
+        { latitude, longitude },
+        { latitude: jobLocation.latitude, longitude: jobLocation.longitude },
+      ) <= maxRadius;
+    })
+    .map((worker) => worker.fcmToken);
 
-    if (tokens.length === 0) return null;
+  if (tokens.length === 0) return null;
 
-    return messaging.sendEachForMulticast({
-      tokens,
-      notification: {
-        title: job.isUrgent ? 'Urgent Job Nearby!' : 'New Job Nearby',
-        body: `${job.title} — ${job.neighborhood || 'Nairobi'} — KES ${job.salaryKES}`,
-      },
-      data: { type: 'KAZI_NEW_JOB', jobId: context.params.jobId },
-    });
+  return messaging.sendEachForMulticast({
+    tokens,
+    notification: {
+      title: job.isUrgent ? 'Urgent Job Nearby!' : 'New Job Nearby',
+      body: `${job.title} — ${job.neighborhood || 'Nairobi'} — KES ${job.salaryKES}`,
+    },
+    data: { type: 'KAZI_NEW_JOB', jobId: params.jobId },
   });
+});
 
-exports.notifyChatRecipient = functions
-  .region(REGION)
-  .firestore.document('chats/{chatId}/messages/{messageId}')
-  .onCreate(async (snapshot, context) => {
-    const message = snapshot.data();
-    const chatSnapshot = await db.collection('chats').doc(context.params.chatId).get();
-    if (!chatSnapshot.exists) return null;
-    const chat = chatSnapshot.data();
-    if (![chat.employerId, chat.workerId].includes(message.senderId)) return null;
-    const recipientId = message.senderId === chat.employerId
-      ? chat.workerId
-      : chat.employerId;
-    const senderSnapshot = await db.collection('users').doc(message.senderId).get();
-    const senderName = senderSnapshot.data()?.name || 'Kazi user';
-    await sendNotificationToUser(
-      recipientId,
-      senderName,
-      String(message.text || 'New message').substring(0, 160),
-      {
-        type: 'chat_message',
-        chatId: context.params.chatId,
-        jobId: chat.jobId || '',
-      },
-    );
-    return null;
-  });
+exports.notifyChatRecipient = onDocumentCreated('chats/{chatId}/messages/{messageId}', async ({ data: snapshot, params }) => {
+  const message = snapshot.data();
+  const chatSnapshot = await db.collection('chats').doc(params.chatId).get();
+  if (!chatSnapshot.exists) return null;
+  const chat = chatSnapshot.data();
+  if (![chat.employerId, chat.workerId].includes(message.senderId)) return null;
+  const recipientId = message.senderId === chat.employerId
+    ? chat.workerId
+    : chat.employerId;
+  const senderSnapshot = await db.collection('users').doc(message.senderId).get();
+  const senderName = senderSnapshot.data()?.name || 'Kazi user';
+  await sendNotificationToUser(
+    recipientId,
+    senderName,
+    String(message.text || 'New message').substring(0, 160),
+    {
+      type: 'chat_message',
+      chatId: params.chatId,
+      jobId: chat.jobId || '',
+    },
+  );
+  return null;
+});
 
-exports.getChatPartner = callable.onCall(async (data, context) => {
-  const userId = requireAuth(context);
+exports.getChatPartner = onCall(async ({ data, auth }) => {
+  const userId = requireAuth(auth);
   const chatId = data?.chatId;
   if (typeof chatId !== 'string' || !chatId || chatId.includes('/')) {
-    throw new functions.https.HttpsError('invalid-argument', 'chatId is required.');
+    throw new HttpsError('invalid-argument', 'chatId is required.');
   }
   const chat = (await db.collection('chats').doc(chatId).get()).data();
   if (!chat || ![chat.employerId, chat.workerId].includes(userId)) {
-    throw new functions.https.HttpsError('permission-denied', 'Not a chat participant.');
+    throw new HttpsError('permission-denied', 'Not a chat participant.');
   }
   const partnerId = userId === chat.employerId ? chat.workerId : chat.employerId;
   const partner = (await db.collection('users').doc(partnerId).get()).data() || {};
   return { name: partner.name || 'Kazi user', photoUrl: partner.photoUrl || '' };
 });
 
-exports.reviewUserVerification = callable.onCall(async (data, context) => {
-  requireAuth(context);
-  if (context.auth.token.admin !== true) {
-    throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
+exports.reviewUserVerification = onCall(async ({ data, auth }) => {
+  requireAuth(auth);
+  if (auth.token.admin !== true) {
+    throw new HttpsError('permission-denied', 'Admin access required.');
   }
   const { userId, approved, rejectionReason } = data || {};
   if (!userId) {
-    throw new functions.https.HttpsError('invalid-argument', 'userId is required.');
+    throw new HttpsError('invalid-argument', 'userId is required.');
   }
   const newStatus = approved ? 'verified' : 'rejected';
   const batch = db.batch();
@@ -1584,10 +1585,10 @@ exports.reviewUserVerification = callable.onCall(async (data, context) => {
     verificationRef,
     {
       status: newStatus,
-      reviewedBy: context.auth.uid,
-      reviewedAt: admin.firestore.FieldValue.serverTimestamp(),
+      reviewedBy: auth.uid,
+      reviewedAt: FieldValue.serverTimestamp(),
       ...(rejectionReason ? { rejectionReason } : {}),
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
     },
     { merge: true },
   );
@@ -1595,7 +1596,7 @@ exports.reviewUserVerification = callable.onCall(async (data, context) => {
   const userRef = db.collection('users').doc(userId);
   batch.update(userRef, {
     verificationStatus: newStatus,
-    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp(),
   });
 
   await batch.commit();
@@ -1612,32 +1613,29 @@ exports.reviewUserVerification = callable.onCall(async (data, context) => {
   return { success: true, status: newStatus };
 });
 
-exports.triggerRatingPrompt = functions
-  .region(REGION)
-  .firestore.document('jobs/{jobId}')
-  .onUpdate(async (change, context) => {
-    const before = change.before.data();
-    const after = change.after.data();
-    if (before.status === 'completed' || after.status !== 'completed') return null;
-    await Promise.all([
-      sendNotificationToUser(
-        after.employerId,
-        'Rate your worker',
-        `How was the work on ${after.title || 'your job'}?`,
-        { type: 'rating_prompt', jobId: context.params.jobId },
-      ),
-      sendNotificationToUser(
-        after.hiredWorkerId,
-        'Rate your employer',
-        `How was your experience on ${after.title || 'this job'}?`,
-        { type: 'rating_prompt', jobId: context.params.jobId },
-      ),
-    ]);
-    return null;
-  });
+exports.triggerRatingPrompt = onDocumentUpdated('jobs/{jobId}', async ({ data: change, params }) => {
+  const before = change.before.data();
+  const after = change.after.data();
+  if (before.status === 'completed' || after.status !== 'completed') return null;
+  await Promise.all([
+    sendNotificationToUser(
+      after.employerId,
+      'Rate your worker',
+      `How was the work on ${after.title || 'your job'}?`,
+      { type: 'rating_prompt', jobId: params.jobId },
+    ),
+    sendNotificationToUser(
+      after.hiredWorkerId,
+      'Rate your employer',
+      `How was your experience on ${after.title || 'this job'}?`,
+      { type: 'rating_prompt', jobId: params.jobId },
+    ),
+  ]);
+  return null;
+});
 
-exports.fileDispute = callable.onCall(async (data, context) => {
-  const reporterId = requireAuth(context);
+exports.fileDispute = onCall(async ({ data, auth }) => {
+  const reporterId = requireAuth(auth);
   const {
     jobId,
     applicationId,
@@ -1647,7 +1645,7 @@ exports.fileDispute = callable.onCall(async (data, context) => {
     photoUrls,
   } = data || {};
   if (!jobId || !applicationId || !reason) {
-    throw new functions.https.HttpsError(
+    throw new HttpsError(
       'invalid-argument',
       'jobId, applicationId and reason are required.',
     );
@@ -1658,16 +1656,16 @@ exports.fileDispute = callable.onCall(async (data, context) => {
     db.collection('applications').doc(applicationId).get(),
   ]);
   if (!jobSnapshot.exists || !applicationSnapshot.exists) {
-    throw new functions.https.HttpsError('not-found', 'Job or application not found.');
+    throw new HttpsError('not-found', 'Job or application not found.');
   }
   const job = jobSnapshot.data();
   const application = applicationSnapshot.data();
   if (application.jobId !== jobId) {
-    throw new functions.https.HttpsError('invalid-argument', 'Application mismatch.');
+    throw new HttpsError('invalid-argument', 'Application mismatch.');
   }
   const participants = [job.employerId, application.workerId];
   if (!participants.includes(reporterId)) {
-    throw new functions.https.HttpsError(
+    throw new HttpsError(
       'permission-denied',
       'Only job participants can file a dispute.',
     );
@@ -1680,7 +1678,7 @@ exports.fileDispute = callable.onCall(async (data, context) => {
   await db.runTransaction(async (transaction) => {
     const existing = await transaction.get(disputeRef);
     if (existing.exists && ['open', 'investigating'].includes(existing.data().status)) {
-      throw new functions.https.HttpsError(
+      throw new HttpsError(
         'already-exists',
         'You already have an open dispute for this job.',
       );
@@ -1696,19 +1694,19 @@ exports.fileDispute = callable.onCall(async (data, context) => {
       photoUrls: Array.isArray(photoUrls) ? photoUrls.slice(0, 3) : [],
       status: 'open',
       resolution: '',
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
     });
     if (job.paymentStatus === 'escrowed') {
       transaction.update(jobSnapshot.ref, {
         paymentStatus: 'frozen',
         disputeStatus: 'open',
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
       });
     } else {
       transaction.update(jobSnapshot.ref, {
         disputeStatus: 'open',
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
       });
     }
   });
@@ -1743,20 +1741,20 @@ exports.fileDispute = callable.onCall(async (data, context) => {
       jobId,
       disputeId: disputeRef.id,
       status: 'open',
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      createdAt: FieldValue.serverTimestamp(),
     }),
   ]);
   return { disputeId: disputeRef.id, status: 'open' };
 });
 
-exports.resolveDispute = callable.onCall(async (data, context) => {
-  requireAuth(context);
-  if (context.auth.token.admin !== true) {
-    throw new functions.https.HttpsError('permission-denied', 'Admin access required.');
+exports.resolveDispute = onCall(async ({ data, auth }) => {
+  requireAuth(auth);
+  if (auth.token.admin !== true) {
+    throw new HttpsError('permission-denied', 'Admin access required.');
   }
   const { disputeId, resolution, releasePayment } = data || {};
   if (!disputeId || !resolution) {
-    throw new functions.https.HttpsError(
+    throw new HttpsError(
       'invalid-argument',
       'disputeId and resolution are required.',
     );
@@ -1764,21 +1762,21 @@ exports.resolveDispute = callable.onCall(async (data, context) => {
   const disputeRef = db.collection('disputes').doc(disputeId);
   const disputeSnapshot = await disputeRef.get();
   if (!disputeSnapshot.exists) {
-    throw new functions.https.HttpsError('not-found', 'Dispute not found.');
+    throw new HttpsError('not-found', 'Dispute not found.');
   }
   const dispute = disputeSnapshot.data();
   await disputeRef.update({
     status: 'resolved',
     resolution,
-    resolvedBy: context.auth.uid,
-    resolvedAt: admin.firestore.FieldValue.serverTimestamp(),
-    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    resolvedBy: auth.uid,
+    resolvedAt: FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp(),
   });
   await db.collection('jobs').doc(dispute.jobId).set(
     {
       disputeStatus: 'resolved',
       ...(releasePayment ? { paymentStatus: 'escrowed' } : {}),
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
     },
     { merge: true },
   );
@@ -1802,29 +1800,26 @@ exports.resolveDispute = callable.onCall(async (data, context) => {
   return { status: 'resolved' };
 });
 
-exports.updateAverageRating = functions
-  .region(REGION)
-  .firestore.document('ratings/{ratingId}')
-  .onCreate(async (snapshot) => {
-    const rating = snapshot.data();
-    const ratings = await db
-      .collection('ratings')
-      .where('revieweeId', '==', rating.revieweeId)
-      .get();
-    const values = ratings.docs
-      .map((document) => Number(document.data().stars || 0))
-      .filter((stars) => stars >= 1 && stars <= 5);
-    if (values.length === 0) return null;
-    const average = values.reduce((sum, stars) => sum + stars, 0) / values.length;
-    await db.collection('users').doc(rating.revieweeId).set(
-      {
-        averageRating: Number(average.toFixed(2)),
-        ratingCount: values.length,
-      },
-      { merge: true },
-    );
-    return null;
-  });
+exports.updateAverageRating = onDocumentCreated('ratings/{ratingId}', async ({ data: snapshot }) => {
+  const rating = snapshot.data();
+  const ratings = await db
+    .collection('ratings')
+    .where('revieweeId', '==', rating.revieweeId)
+    .get();
+  const values = ratings.docs
+    .map((document) => Number(document.data().stars || 0))
+    .filter((stars) => stars >= 1 && stars <= 5);
+  if (values.length === 0) return null;
+  const average = values.reduce((sum, stars) => sum + stars, 0) / values.length;
+  await db.collection('users').doc(rating.revieweeId).set(
+    {
+      averageRating: Number(average.toFixed(2)),
+      ratingCount: values.length,
+    },
+    { merge: true },
+  );
+  return null;
+});
 
 // ===================== Email OTP =====================
 
@@ -1841,7 +1836,7 @@ function getOtpMailer() {
   const user = process.env.SMTP_USER;
   const pass = process.env.SMTP_PASSWORD;
   if (!host || !user || !pass) {
-    throw new functions.https.HttpsError(
+    throw new HttpsError(
       'failed-precondition',
       'Email service is not configured. Contact support.',
     );
@@ -1872,13 +1867,13 @@ function renderOtpEmail({ name, code, minutes }) {
   };
 }
 
-exports.sendEmailOtp = callable.onCall(async (data, context) => {
+exports.sendEmailOtp = onCall(async ({ data }) => {
   const email = String(data?.email || '').trim().toLowerCase();
   const purpose = String(data?.purpose || 'login');
   const displayName = String(data?.name || '').trim();
 
   if (!email || !/^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$/.test(email)) {
-    throw new functions.https.HttpsError(
+    throw new HttpsError(
       'invalid-argument',
       'Enter a valid email address.',
     );
@@ -1897,7 +1892,7 @@ exports.sendEmailOtp = callable.onCall(async (data, context) => {
     purpose: safePurpose,
     attempts: 0,
     expiresAt,
-    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    createdAt: FieldValue.serverTimestamp(),
   });
 
   try {
@@ -1919,26 +1914,26 @@ exports.sendEmailOtp = callable.onCall(async (data, context) => {
     return { sent: true, expiresAt };
   } catch (error) {
     await db.collection('emailOtps').doc(docId).delete().catch(() => null);
-    throw new functions.https.HttpsError(
+    throw new HttpsError(
       'internal',
       'We could not send the verification email. Try again in a moment.',
     );
   }
 });
 
-exports.verifyEmailOtp = callable.onCall(async (data, context) => {
+exports.verifyEmailOtp = onCall(async ({ data }) => {
   const email = String(data?.email || '').trim().toLowerCase();
   const code = String(data?.code || '').trim();
   const purpose = String(data?.purpose || 'login');
 
   if (!email || !/^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$/.test(email)) {
-    throw new functions.https.HttpsError(
+    throw new HttpsError(
       'invalid-argument',
       'Enter a valid email address.',
     );
   }
   if (!/^\d{6}$/.test(code)) {
-    throw new functions.https.HttpsError(
+    throw new HttpsError(
       'invalid-argument',
       'Enter the 6-digit code from your email.',
     );
@@ -1950,7 +1945,7 @@ exports.verifyEmailOtp = callable.onCall(async (data, context) => {
   const doc = await db.collection('emailOtps').doc(docId).get();
 
   if (!doc.exists) {
-    throw new functions.https.HttpsError(
+    throw new HttpsError(
       'not-found',
       'No active verification code. Request a new one.',
     );
@@ -1959,23 +1954,23 @@ exports.verifyEmailOtp = callable.onCall(async (data, context) => {
   const record = doc.data() || {};
   if (Number(record.attempts || 0) >= OTP_MAX_ATTEMPTS) {
     await db.collection('emailOtps').doc(docId).delete();
-    throw new functions.https.HttpsError(
+    throw new HttpsError(
       'resource-exhausted',
       'Too many attempts. Request a new code.',
     );
   }
   if (Number(record.expiresAt || 0) < Date.now()) {
     await db.collection('emailOtps').doc(docId).delete();
-    throw new functions.https.HttpsError(
+    throw new HttpsError(
       'deadline-exceeded',
       'The verification code has expired. Request a new one.',
     );
   }
   if (String(record.code) !== code) {
     await db.collection('emailOtps').doc(docId).update({
-      attempts: admin.firestore.FieldValue.increment(1),
+      attempts: FieldValue.increment(1),
     });
-    throw new functions.https.HttpsError(
+    throw new HttpsError(
       'invalid-argument',
       'The verification code is incorrect.',
     );

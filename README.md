@@ -61,7 +61,7 @@ firebase.json
 
 - Flutter with Dart 3.10.8 or later
 - Android SDK and Java 17
-- Node.js 20 for Firebase Functions
+- Node.js 22 for Firebase Functions
 - Firebase CLI
 - A Firebase project with Authentication, Firestore, Storage, Functions, Messaging, Analytics, and Crashlytics enabled
 - A Google Maps API key for Android
