@@ -76,6 +76,8 @@ const STATUS: Record<string, [keyof typeof TONES, string?]> = {
   hired: ["blue"],
   in_progress: ["blue"],
   completed: ["green"],
+  two_step_on: ["green", "On"],
+  two_step_missing: ["amber", "Not set up"],
   accepted: ["green"],
   cancelled: ["grey"],
   declined: ["grey"],

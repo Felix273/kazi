@@ -174,9 +174,9 @@ firebase emulators:start --only firestore,functions
 - **It never sends money.** Refunds are a list. Send each one in the M-Pesa portal, then record its receipt.
 - **Every change goes through a Cloud Function** that checks for the `admin: true` claim and records who did it and why in `adminAudit`. Nobody can edit that history from the app or the website.
 - **Everyone on the team can do everything.** Add and remove people on the Team page. The first admin is set up by hand, as described in `TESTING_CHECKLIST.md`.
-- **Sign-in is an email and password only.** There is no second step, so use strong, unique passwords.
+- **Sign-in takes a password and a code from an authenticator app.** The functions and the Firestore and Storage rules refuse admins without both, so it cannot be skipped.
 
-Deploy the functions, rules and indexes before using it. To run it against the live project:
+Deploy the functions, rules and indexes before using it. Set up two-step sign-in too, or nobody can get in. To run it against the live project:
 
 ```bash
 npm --prefix admin-dashboard install
@@ -190,9 +190,28 @@ npm --prefix emulator-tests run demo
 NEXT_PUBLIC_USE_EMULATORS=true NEXT_PUBLIC_FIREBASE_PROJECT_ID=demo-kazi npm --prefix admin-dashboard run dev
 ```
 
-Then sign in as `admin@example.com` with the password `kazi-demo-1`.
+Then sign in as `admin@example.com` with the password `kazi-demo-1`, and scan the code with any authenticator app.
 
 `npm --prefix admin-dashboard run build` writes the finished website to `admin-dashboard/out`, ready for any static host. It is not part of the Firebase Hosting setup in `firebase.json`, which serves the Flutter web app.
+
+### Two-step sign-in
+
+It needs Firebase Authentication with Identity Platform. Google's price list has the first 50,000 monthly users free, and authenticator codes send no SMS. Check the [current prices](https://cloud.google.com/identity-platform/pricing) first.
+
+1. In the Firebase console, open Authentication and upgrade to Identity Platform.
+2. Allow authenticator apps, once per project:
+
+   ```bash
+   cd functions
+   gcloud auth application-default login
+   GOOGLE_CLOUD_PROJECT=kazi-e81ea node scripts/two-step.js enable
+   ```
+
+3. Deploy the functions and rules, then sign in to the back office. It walks each person through confirming their email and scanning a code.
+
+- **Set it up straight away.** Until someone does, their password alone is enough to set up a phone. The Team page shows who has not.
+- **Use a separate account for the back office.** The Kazi app does not ask for authenticator codes, so password sign-in stops working there for an account that has one.
+- **Lost phone:** a teammate resets it on the Team page. If there is no teammate, run `node scripts/two-step.js reset you@example.com` the same way as above. Keep at least two people on the team.
 
 ## Validation commands
 
@@ -221,6 +240,6 @@ Before release:
 3. Configure Firebase for every target platform.
 4. Create a production Android signing key; the current release build still uses debug signing.
 5. Set the support WhatsApp number through `--dart-define` or your release build configuration.
-6. Assign the Firebase custom claim `admin: true` only to trusted administrators responsible for disputes and identity reviews.
+6. Assign the Firebase custom claim `admin: true` only to trusted administrators responsible for disputes and identity reviews, and set up two-step sign-in for each of them.
 7. Test Firestore and Storage rules in the Firebase Emulator Suite.
 8. Run end-to-end tests for duplicate callbacks, failed STK requests, failed B2C payouts, offline operation, denied location permission, and notification delivery.

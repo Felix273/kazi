@@ -2,36 +2,33 @@
 
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { sendPasswordResetEmail, signInWithEmailAndPassword } from "firebase/auth";
+import {
+  MultiFactorError,
+  MultiFactorResolver,
+  TotpMultiFactorGenerator,
+  getMultiFactorResolver,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+} from "firebase/auth";
 import { auth } from "@/lib/firebase";
+import { explainAuthError } from "@/lib/authErrors";
 import { useAuth } from "@/context/AuthContext";
 import { ErrorNote, buttonClass, inputClass } from "@/components/ui";
-
-function explain(code: string | undefined) {
-  switch (code) {
-    case "auth/user-disabled":
-      return "This account is suspended.";
-    case "auth/too-many-requests":
-      return "Too many attempts. Wait a few minutes and try again.";
-    case "auth/network-request-failed":
-      return "Could not connect. Check your internet connection.";
-    case "auth/invalid-email":
-      return "Enter a full email address.";
-    default:
-      return "The email or password is wrong.";
-  }
-}
+import { CodeField } from "@/components/CodeField";
 
 export default function LoginPage() {
   const router = useRouter();
   const { user } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  // Set once the password is right and the code is still needed.
+  const [resolver, setResolver] = useState<MultiFactorResolver | null>(null);
+  const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  // The shell checks for team access once the person is signed in.
+  // The shell checks for team access and the second step.
   useEffect(() => {
     if (user) router.replace("/");
   }, [user, router]);
@@ -43,9 +40,29 @@ export default function LoginPage() {
     try {
       await work();
     } catch (failure) {
-      setError(explain((failure as { code?: string }).code));
+      setError(explainAuthError(failure));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const signIn = async () => {
+    try {
+      await signInWithEmailAndPassword(auth, email.trim(), password);
+    } catch (failure) {
+      if ((failure as { code?: string }).code !== "auth/multi-factor-auth-required") throw failure;
+      setResolver(getMultiFactorResolver(auth, failure as MultiFactorError));
+      setPassword("");
+    }
+  };
+
+  const enterCode = async () => {
+    const app = resolver!.hints.find((hint) => hint.factorId === TotpMultiFactorGenerator.FACTOR_ID);
+    if (!app) throw new Error("No authenticator app is set up.");
+    try {
+      await resolver!.resolveSignIn(TotpMultiFactorGenerator.assertionForSignIn(app.uid, code));
+    } finally {
+      setCode("");
     }
   };
 
@@ -62,13 +79,51 @@ export default function LoginPage() {
     });
   };
 
+  if (resolver) {
+    return (
+      <div className="min-h-screen grid place-items-center p-6">
+        <form
+          className="w-full max-w-sm bg-white rounded-xl p-7 space-y-5"
+          onSubmit={(event) => {
+            event.preventDefault();
+            run(enterCode);
+          }}
+        >
+          <div>
+            <h1 className="text-xl font-bold">Enter your code</h1>
+            <p className="text-sm text-slate-600 mt-1">Open your authenticator app and find the Kazi code.</p>
+          </div>
+          {error && <ErrorNote>{error}</ErrorNote>}
+          <CodeField value={code} onChange={setCode} />
+          <button className={`${buttonClass("primary")} w-full justify-center`} disabled={busy}>
+            {busy ? "Checking…" : "Sign in"}
+          </button>
+          <p className="text-sm text-slate-600">
+            Lost your phone? Ask a teammate to reset your two-step sign-in on the Team page.
+          </p>
+          <button
+            type="button"
+            className="text-sm text-emerald-800 hover:underline"
+            onClick={() => {
+              setResolver(null);
+              setCode("");
+              setError(null);
+            }}
+          >
+            Start again
+          </button>
+        </form>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen grid place-items-center p-6">
       <form
         className="w-full max-w-sm bg-white rounded-xl p-7 space-y-5"
         onSubmit={(event) => {
           event.preventDefault();
-          run(() => signInWithEmailAndPassword(auth, email.trim(), password));
+          run(signIn);
         }}
       >
         <div>

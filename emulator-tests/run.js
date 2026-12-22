@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 // The tests run one file at a time, because they share the emulators.
 const script =
   process.argv[2] === 'demo'
-    ? 'node emulator-tests/demo.js && node -e "setInterval(() => {}, 1e6)"'
+    ? 'node emulator-tests/demo.js'
     : 'node --test --test-concurrency=1 --test-reporter=spec emulator-tests/workflows.test.js emulator-tests/backoffice.test.js';
 
 const { status } = spawnSync(

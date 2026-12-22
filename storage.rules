@@ -30,7 +30,10 @@ service firebase.storage {
 
     match /identity/{userId}/{fileName} {
       allow read: if signedIn() && (
-        request.auth.uid == userId || request.auth.token.admin == true
+        request.auth.uid == userId || (
+          request.auth.token.admin == true
+          && 'sign_in_second_factor' in request.auth.token.firebase
+        )
       );
       allow create, update: if signedIn()
         && request.auth.uid == userId

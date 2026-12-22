@@ -592,11 +592,35 @@ module.exports = ({
             email: user.email || null,
             name: user.displayName || null,
             lastSignInAt: user.metadata.lastSignInTime || null,
+            hasTwoStep: Boolean(user.multiFactor?.enrolledFactors?.length),
           });
         }
         pageToken = page.pageToken;
       } while (pageToken);
       return { team };
+    }),
+
+    // For someone who lost their phone. They set up a new one at the next sign-in.
+    adminResetTwoStep: adminCall(async (data, auth) => {
+      const uid = requireId(data.uid, 'uid');
+      const reason = requireText(data.reason, 'Reason');
+      if (uid === auth.uid) {
+        throw new HttpsError('failed-precondition', 'Ask a teammate to reset yours.');
+      }
+      const account = await findAccount(() => admin.auth().getUser(uid));
+      if (!account.customClaims?.admin) {
+        throw new HttpsError('failed-precondition', 'This person is not on the team.');
+      }
+      await admin.auth().updateUser(uid, { multiFactor: { enrolledFactors: null } });
+      await admin.auth().revokeRefreshTokens(uid);
+      await auditNow(auth, {
+        action: 'two_step_reset',
+        targetType: 'user',
+        targetId: uid,
+        reason,
+        details: { email: account.email || null },
+      });
+      return { uid };
     }),
 
     adminSetTeamMember: adminCall(async (data, auth) => {

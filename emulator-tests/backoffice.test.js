@@ -16,7 +16,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { PROJECT, call } from './helpers.js';
+import { ADMIN, PROJECT, call } from './helpers.js';
 
 setLogLevel('silent');
 const AUTH = `http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/projects/${PROJECT}`;
@@ -25,7 +25,7 @@ const RECEIPT = 'SGH7X2K9QP';
 const reason = 'Checked with both sides';
 let env;
 
-const asAdmin = (name, data) => call(name, 'boss', data, { admin: true, email: 'boss@example.com' });
+const asAdmin = (name, data) => call(name, 'boss', data, { ...ADMIN, email: 'boss@example.com' });
 const refused = (promise, pattern) => assert.rejects(promise, { message: pattern });
 
 /** Reads or writes without the rules, to set up and inspect data. */
@@ -128,10 +128,11 @@ after(() => env?.cleanup());
 test('every back office function refuses people who are not admins', async () => {
   const source = readFileSync(new URL('../functions/admin.js', import.meta.url), 'utf8');
   const names = [...source.matchAll(/^ {4}(admin\w+): adminCall\(/gm)].map((match) => match[1]);
-  assert.equal(names.length, 13);
+  assert.equal(names.length, 14);
   for (const name of names) {
     await refused(call(name, 'worker', {}), /Admin access required/);
     await refused(call(name, null, {}), /must be signed in/);
+    await refused(call(name, 'boss', {}, { admin: true }), /authenticator code/);
   }
 });
 
@@ -142,7 +143,7 @@ test('the history is written by the server and cannot be changed', async () => {
   assert.equal(entry.actorEmail, 'boss@example.com');
   assert.equal(entry.reason, 'Called twice');
 
-  const admin = env.authenticatedContext('boss', { admin: true }).firestore();
+  const admin = env.authenticatedContext('boss', ADMIN).firestore();
   const entries = await assertSucceeds(getDocs(collection(admin, 'adminAudit')));
   await assertFails(updateDoc(entries.docs[0].ref, { reason: 'Nothing' }));
   await assertFails(setDoc(doc(admin, 'adminAudit/fake'), { action: 'x' }));
@@ -371,4 +372,34 @@ test('rates are checked and saved, and alerts are closed', async () => {
   await set('adminAlerts/a1', { status: 'open' });
   await asAdmin('adminResolveAlert', { alertId: 'a1', reason });
   assert.equal((await get('adminAlerts/a1')).status, 'resolved');
+});
+
+test('a password alone gives no admin access', async () => {
+  await set('wallets/w1', { balanceKES: 5 });
+  const read = (claims) =>
+    getDoc(doc(env.authenticatedContext('boss', claims).firestore(), 'wallets/w1'));
+  await assertSucceeds(read(ADMIN));
+  await assertFails(read({ admin: true }));
+  await refused(call('adminListTeam', 'boss', {}, { admin: true }), /authenticator code/);
+});
+
+test('a teammate can reset a lost second step, but not their own', async () => {
+  await account('mate', { admin: true });
+  await account('member');
+  await fetch(`${AUTH}/accounts:update`, {
+    method: 'POST',
+    headers: owner,
+    body: JSON.stringify({
+      localId: 'mate',
+      mfa: { enrollments: [{ mfaEnrollmentId: 'm1', phoneInfo: '+254700000001' }] },
+    }),
+  });
+  const hasTwoStep = async () =>
+    (await asAdmin('adminListTeam', {})).team.find((person) => person.uid === 'mate').hasTwoStep;
+  assert.equal(await hasTwoStep(), true);
+  await refused(asAdmin('adminResetTwoStep', { uid: 'boss', reason }), /teammate/);
+  await refused(asAdmin('adminResetTwoStep', { uid: 'member', reason }), /not on the team/);
+  await asAdmin('adminResetTwoStep', { uid: 'mate', reason });
+  assert.equal(await hasTwoStep(), false);
+  assert.equal((await audits('two_step_reset')).length, 1);
 });

@@ -32,7 +32,8 @@ export const usesEmulators = process.env.NEXT_PUBLIC_USE_EMULATORS === "true";
 const globals = globalThis as { kaziEmulatorsConnected?: boolean };
 if (usesEmulators && !globals.kaziEmulatorsConnected) {
   globals.kaziEmulatorsConnected = true;
-  connectAuthEmulator(auth, "http://127.0.0.1:9099", { disableWarnings: true });
+  // Not the emulator itself, but the two-step sign-in in front of it.
+  connectAuthEmulator(auth, "http://127.0.0.1:9098", { disableWarnings: true });
   connectFirestoreEmulator(db, "127.0.0.1", 8181);
   connectFunctionsEmulator(functions, "127.0.0.1", 5002);
 }

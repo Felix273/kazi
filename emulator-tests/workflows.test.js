@@ -32,7 +32,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
-import { PROJECT, call, eventually } from './helpers.js';
+import { ADMIN, PROJECT, call, eventually } from './helpers.js';
 
 setLogLevel('silent');
 const PIN = { latitude: -1.35, longitude: 36.7 };
@@ -205,7 +205,7 @@ before(async () => {
   worker = env.authenticatedContext('worker').firestore();
   otherWorker = env.authenticatedContext('worker2').firestore();
   employer = env.authenticatedContext('employer').firestore();
-  admin = env.authenticatedContext('admin', { admin: true }).firestore();
+  admin = env.authenticatedContext('admin', ADMIN).firestore();
 });
 
 after(async () => {
@@ -301,6 +301,11 @@ test('workers apply once, without inventing a badge or rating', async () => {
 
 test('admin approval gives the Verified badge', async () => {
   await assertSucceeds(uploadBytes(ref(storageOf('worker'), 'identity/worker/id.jpg'), ...image));
+  const openId = (uid, claims) =>
+    getDownloadURL(ref(env.authenticatedContext(uid, claims).storage(), 'identity/worker/id.jpg'));
+  await assertSucceeds(openId('admin', ADMIN));
+  await assertFails(openId('admin', { admin: true }));
+  await assertFails(openId('employer'));
   const batch = writeBatch(worker);
   batch.set(
     doc(worker, 'identityVerifications/worker'),
@@ -322,7 +327,7 @@ test('admin approval gives the Verified badge', async () => {
 
   const review = { userId: 'worker', approved: true };
   await assert.rejects(call('reviewUserVerification', 'worker', review));
-  await call('reviewUserVerification', 'admin', review, { admin: true });
+  await call('reviewUserVerification', 'admin', review, ADMIN);
   assert.equal((await read(worker, 'users/worker')).isVerified, true);
 });
 
@@ -475,7 +480,7 @@ test('a dispute freezes the payment until an admin resolves it', async () => {
     outcome: 'pay_worker',
   };
   await assert.rejects(call('resolveDispute', 'worker2', decision));
-  await call('resolveDispute', 'admin', decision, { admin: true });
+  await call('resolveDispute', 'admin', decision, ADMIN);
   assert.equal((await read(otherWorker, 'wallets/worker2')).balanceKES, 95);
 });
 

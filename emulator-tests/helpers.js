@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 
 export const PROJECT = 'demo-kazi';
 
+/** What a team member's session holds after two-step sign-in. */
+export const ADMIN = { admin: true, firebase: { sign_in_second_factor: 'totp' } };
+
 const base64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
 
 /** Calls a function in the region the app uses. */

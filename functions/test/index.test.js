@@ -383,7 +383,7 @@ test('a job is paid out once, even when a dispute re-releases it', async () => {
   store.set('disputes/d1', { jobId: 'job1', reporterId: 'worker1', reportedId: 'employer1' });
   await call(kazi.resolveDispute,
     { disputeId: 'd1', resolution: 'pay', releasePayment: true },
-    { auth: { uid: 'admin', token: { admin: true } } },
+    { auth: { uid: 'admin', token: { admin: true, firebase: { sign_in_second_factor: 'totp' } } } },
   );
   assert.equal(store.get('wallets/worker1').balanceKES, 950);
   assert.equal(job().paymentStatus, 'released');
@@ -499,7 +499,7 @@ test('older jobs without a pin fall back to the centre and explain why', async (
 
 for (const approved of [true, false]) {
   test(`an identity review sets the Verified badge to ${approved}`, async () => {
-    const reviewer = { auth: { uid: 'admin1', token: { admin: true } } };
+    const reviewer = { auth: { uid: 'admin1', token: { admin: true, firebase: { sign_in_second_factor: 'totp' } } } };
     store.set('users/worker1', { verificationStatus: 'pending', isVerified: !approved });
     store.set('applications/job2_worker1', { workerId: 'worker1', status: 'declined' });
 
@@ -530,3 +530,13 @@ for (const status of ['released', 'refund_due', 'refunded', 'closed']) {
     assert.equal(store.get(`adminAlerts/payment_${transactionId}`), undefined);
   });
 }
+
+test('an admin without two-step sign-in is refused', async () => {
+  const review = { userId: 'worker1', approved: true };
+  for (const firebase of [undefined, {}, { sign_in_provider: 'password' }]) {
+    await assert.rejects(
+      call(kazi.reviewUserVerification, review, { auth: { uid: 'a', token: { admin: true, firebase } } }),
+      { code: 'permission-denied' },
+    );
+  }
+});

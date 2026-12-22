@@ -31,10 +31,18 @@ function requireAuth(auth) {
   return auth.uid;
 }
 
+// Google adds this claim only when the person also entered their second step.
+// The Firestore and Storage rules check the same two things.
+const hasSecondStep = (auth) => Boolean(auth.token.firebase?.sign_in_second_factor);
+const isAdmin = (auth) => auth.token.admin === true && hasSecondStep(auth);
+
 function requireAdmin(auth) {
   requireAuth(auth);
   if (auth.token.admin !== true) {
     throw new HttpsError('permission-denied', 'Admin access required.');
+  }
+  if (!hasSecondStep(auth)) {
+    throw new HttpsError('permission-denied', 'Sign in again with your authenticator code.');
   }
   return auth.uid;
 }
@@ -1496,7 +1504,7 @@ exports.sendNotification = onCall(async ({ data, auth }) => {
     if (![job.employerId, job.hiredWorkerId].includes(userId)) {
       throw new HttpsError('permission-denied', 'Invalid notification recipient.');
     }
-  } else if (callerId !== userId && auth.token.admin !== true) {
+  } else if (callerId !== userId && !isAdmin(auth)) {
     throw new HttpsError('permission-denied', 'Not allowed.');
   }
   await sendNotificationToUser(

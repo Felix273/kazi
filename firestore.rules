@@ -9,8 +9,11 @@ service cloud.firestore {
       return signedIn() && request.auth.uid == userId;
     }
 
+    // Team members only count as admins after two-step sign-in.
     function isAdmin() {
-      return signedIn() && request.auth.token.admin == true;
+      return signedIn()
+        && request.auth.token.admin == true
+        && 'sign_in_second_factor' in request.auth.token.firebase;
     }
 
     function currentUser() {

@@ -6,12 +6,13 @@ import { signOut } from "firebase/auth";
 import { auth } from "@/lib/firebase";
 import { useAuth } from "@/context/AuthContext";
 import { QueueProvider } from "@/context/QueueContext";
+import { TwoStepSetup } from "@/components/TwoStepSetup";
 import SidebarNav from "@/components/SidebarNav";
 import { buttonClass } from "@/components/ui";
 
-/** Nothing loads until an admin is signed in. The database enforces this too. */
+/** Nothing loads until an admin has passed both sign-in steps. The database enforces this too. */
 export default function AdminShell({ children }: { children: React.ReactNode }) {
-  const { user, isAdmin, loading } = useAuth();
+  const { user, isAdmin, hasSecondStep, loading } = useAuth();
   const router = useRouter();
   const isLogin = usePathname().replace(/\/$/, "") === "/login";
 
@@ -38,6 +39,7 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
       </main>
     );
   }
+  if (!hasSecondStep) return <TwoStepSetup key={user.uid} user={user} />;
   return (
     <QueueProvider>
       <div className="min-h-screen lg:flex">

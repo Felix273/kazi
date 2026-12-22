@@ -28,6 +28,8 @@ You need two Android phones (one employer, one worker), two Kazi accounts, and a
     .then(() => console.log('Done'));"
   ```
 
+- [ ] Two-step sign-in is switched on: follow "Two-step sign-in" in the README. Without it, nobody can open the back office. Use an account you do not use in the app.
+- [ ] Sign in to the back office and set up your phone. Sign out and in again: it asks for the code.
 - [ ] Install a **release** build of this version on both phones: `flutter run --release`. Debug builds look for a test server on the phone itself and cannot reach your Firebase project.
 
 ## Part 2: Full job in demo mode (no real money)
@@ -90,11 +92,12 @@ curl -i -X POST https://africa-south1-kazi-e81ea.cloudfunctions.net/mpesaCallbac
 - [ ] 4.3 Dispute another job and decide "Refund the employer". The refund appears under Payments. Send it in the M-Pesa portal, then record the receipt.
 - [ ] 4.4 Submit an identity document as a worker. Reject it with a reason, submit again, then approve it.
 - [ ] 4.5 Sign in to the back office with a normal account: it shows "No back office access" and no data.
-- [ ] 4.6 Suspend a test account. It cannot withdraw or sign in again. Lift the suspension and it can.
-- [ ] 4.7 Send a message to one person. The phone shows a notification.
-- [ ] 4.8 Cancel an open job. It disappears from the worker's app.
-- [ ] 4.9 Change a category rate, reopen the app and start a job in that category. The suggested pay changes.
-- [ ] 4.10 Staff history lists every step above with your email and reason.
+- [ ] 4.6 Add a second person on the Team page. They must set up their phone before they see any data. Reset their two-step sign-in: they are signed out and must set it up again.
+- [ ] 4.7 Suspend a test account. It cannot withdraw or sign in again. Lift the suspension and it can.
+- [ ] 4.8 Send a message to one person. The phone shows a notification.
+- [ ] 4.9 Cancel an open job. It disappears from the worker's app.
+- [ ] 4.10 Change a category rate, reopen the app and start a job in that category. The suggested pay changes.
+- [ ] 4.11 Staff history lists every step above with your email and reason.
 
 ## Part 5: When things go wrong
 
@@ -114,4 +117,4 @@ curl -i -X POST https://africa-south1-kazi-e81ea.cloudfunctions.net/mpesaCallbac
 - [ ] Restrict the Google Maps key to the Kazi app.
 - [ ] The privacy policy covers phone numbers, identity documents and exact job locations.
 - [ ] Decide who opens the back office Overview every day. Refunds, payment reviews and stuck withdrawals all wait there for a person.
-- [ ] Everyone on the back office Team page belongs there, and has a strong password used nowhere else.
+- [ ] Everyone on the back office Team page belongs there, shows two-step sign-in "On", and has a strong password used nowhere else. At least two people are on it.

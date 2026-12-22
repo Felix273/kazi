@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { initializeTestEnvironment } from '@firebase/rules-unit-testing';
 import { GeoPoint, Timestamp, doc, setDoc } from 'firebase/firestore';
 import { PROJECT } from './helpers.js';
+import { startTwoStep } from './two-step.js';
 
 const AUTH = 'http://127.0.0.1:9099';
 const HOUR = 60;
@@ -21,7 +22,12 @@ async function account(localId, email, admin = false) {
     });
   await send('accounts', { localId, email, password: 'kazi-demo-1' });
   if (admin) {
-    await send('accounts:update', { localId, customAttributes: JSON.stringify({ admin: true }) });
+    // Google only allows a second step on a confirmed email address.
+    await send('accounts:update', {
+      localId,
+      emailVerified: true,
+      customAttributes: JSON.stringify({ admin: true }),
+    });
   }
 }
 
@@ -251,4 +257,6 @@ await env.withSecurityRulesDisabled(async (context) => {
   });
 });
 await env.cleanup();
+await startTwoStep(AUTH, 9098);
 console.log('Ready. Sign in with admin@example.com and the password kazi-demo-1.');
+console.log('Any authenticator app works for the second step.');
