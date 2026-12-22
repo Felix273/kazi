@@ -6,7 +6,8 @@
     "node": "22"
   },
   "scripts": {
-    "test": "node run.js"
+    "test": "node run.js",
+    "demo": "node run.js demo"
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "^3.0.4",

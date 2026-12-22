@@ -28,7 +28,7 @@ You need two Android phones (one employer, one worker), two Kazi accounts, and a
     .then(() => console.log('Done'));"
   ```
 
-- [ ] Install the app on both phones from this version of the code.
+- [ ] Install a **release** build of this version on both phones: `flutter run --release`. Debug builds look for a test server on the phone itself and cannot reach your Firebase project.
 
 ## Part 2: Full job in demo mode (no real money)
 
@@ -54,7 +54,7 @@ You need two Android phones (one employer, one worker), two Kazi accounts, and a
 | 2.16 | Both: send a photo in the chat and open the chat list | The photo shows on both phones and the chat is listed |
 | 2.17 | Worker: change the notification settings, leave the page and come back | The changes are kept |
 | 2.18 | Worker: submit an ID. Admin: approve it in the dashboard | The worker's profile shows "Verified" |
-| 2.19 | Admin: open the dashboard's finance and neighborhood pages | The test job's amounts and neighborhood are shown |
+| 2.19 | Admin: open the back office's Payments and Neighbourhoods pages | The payment is there, marked "Demo". Finance leaves demo payments out, except in the wallet total |
 
 ## Part 3: M-Pesa sandbox
 
@@ -86,9 +86,15 @@ curl -i -X POST https://africa-south1-kazi-e81ea.cloudfunctions.net/mpesaCallbac
 ## Part 4: Disputes and admin
 
 - [ ] 4.1 File a dispute on a hired job. The payment becomes `frozen`, and the worker cannot be paid by checking out.
-- [ ] 4.2 Resolve it from the admin dashboard with payment released. The worker is paid once.
-- [ ] 4.3 The dashboard's Users page lists your real test accounts. "John Kamau" and "Mary Wambui" are sample data, shown when the admin claim is missing.
-- [ ] 4.4 Submit an identity document as a worker, and approve it as admin.
+- [ ] 4.2 In the back office, open the dispute and decide "Pay the worker". The worker is paid once and both people see the explanation.
+- [ ] 4.3 Dispute another job and decide "Refund the employer". The refund appears under Payments. Send it in the M-Pesa portal, then record the receipt.
+- [ ] 4.4 Submit an identity document as a worker. Reject it with a reason, submit again, then approve it.
+- [ ] 4.5 Sign in to the back office with a normal account: it shows "No back office access" and no data.
+- [ ] 4.6 Suspend a test account. It cannot withdraw or sign in again. Lift the suspension and it can.
+- [ ] 4.7 Send a message to one person. The phone shows a notification.
+- [ ] 4.8 Cancel an open job. It disappears from the worker's app.
+- [ ] 4.9 Change a category rate, reopen the app and start a job in that category. The suggested pay changes.
+- [ ] 4.10 Staff history lists every step above with your email and reason.
 
 ## Part 5: When things go wrong
 
@@ -107,4 +113,5 @@ curl -i -X POST https://africa-south1-kazi-e81ea.cloudfunctions.net/mpesaCallbac
 - [ ] Create a release signing key. The release build still uses debug signing.
 - [ ] Restrict the Google Maps key to the Kazi app.
 - [ ] The privacy policy covers phone numbers, identity documents and exact job locations.
-- [ ] Decide who checks `adminAlerts` and `needs_review` payments every day. Refunds are manual.
+- [ ] Decide who opens the back office Overview every day. Refunds, payment reviews and stuck withdrawals all wait there for a person.
+- [ ] Everyone on the back office Team page belongs there, and has a strong password used nowhere else.

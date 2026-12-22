@@ -1,10 +1,17 @@
-// Starts the emulators with demo settings, then runs the workflow tests.
+// Starts the emulators with demo settings, then runs the workflow tests. With
+// "demo" it fills them with made-up data and keeps running instead.
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const firebase = createRequire(import.meta.url).resolve('firebase-tools/lib/bin/firebase.js');
 const root = fileURLToPath(new URL('..', import.meta.url));
+
+// The tests run one file at a time, because they share the emulators.
+const script =
+  process.argv[2] === 'demo'
+    ? 'node emulator-tests/demo.js && node -e "setInterval(() => {}, 1e6)"'
+    : 'node --test --test-concurrency=1 --test-reporter=spec emulator-tests/workflows.test.js emulator-tests/backoffice.test.js';
 
 const { status } = spawnSync(
   process.execPath,
@@ -14,8 +21,7 @@ const { status } = spawnSync(
     // A "demo-" project can never reach a real Firebase project.
     '--project=demo-kazi',
     '--only=auth,functions,firestore,storage',
-    // One file at a time, because they share the emulators.
-    'node --test --test-concurrency=1 --test-reporter=spec emulator-tests/workflows.test.js emulator-tests/backoffice.test.js',
+    script,
   ],
   {
     cwd: root,

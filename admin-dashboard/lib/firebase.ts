@@ -1,7 +1,7 @@
 import { initializeApp, getApps, getApp } from "firebase/app";
-import { getAuth } from "firebase/auth";
-import { getFirestore } from "firebase/firestore";
-import { getFunctions } from "firebase/functions";
+import { connectAuthEmulator, getAuth } from "firebase/auth";
+import { connectFirestoreEmulator, getFirestore } from "firebase/firestore";
+import { connectFunctionsEmulator, getFunctions } from "firebase/functions";
 
 const firebaseConfig = {
   apiKey:
@@ -26,4 +26,15 @@ const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const db = getFirestore(app);
 export const functions = getFunctions(app, "africa-south1");
+
+// For trying the back office on made-up data. See the README.
+export const usesEmulators = process.env.NEXT_PUBLIC_USE_EMULATORS === "true";
+const globals = globalThis as { kaziEmulatorsConnected?: boolean };
+if (usesEmulators && !globals.kaziEmulatorsConnected) {
+  globals.kaziEmulatorsConnected = true;
+  connectAuthEmulator(auth, "http://127.0.0.1:9099", { disableWarnings: true });
+  connectFirestoreEmulator(db, "127.0.0.1", 8181);
+  connectFunctionsEmulator(functions, "127.0.0.1", 5002);
+}
+
 export default app;

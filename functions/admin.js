@@ -398,6 +398,7 @@ module.exports = ({
         });
         const role = AUDIENCES[data.audience];
         let recipients = 0;
+        let delivered = 0;
         let last;
         for (;;) {
           let page = db.collection('users').orderBy('__name__').limit(400);
@@ -432,17 +433,18 @@ module.exports = ({
           const tokens = chosen.map((user) => user.data().fcmToken).filter(Boolean);
           if (tokens.length === 0) continue;
           try {
-            await messaging.sendEachForMulticast({
+            const result = await messaging.sendEachForMulticast({
               tokens,
               notification: { title, body },
               data: { type },
             });
+            delivered += result.successCount;
           } catch (error) {
-            // The message is still in each person's in-app list.
+            // Keep going, so one bad page does not stop the rest.
             logger.warn('Broadcast push failed', { error: error.message });
           }
         }
-        return { recipients };
+        return { recipients, delivered };
       },
       { timeoutSeconds: 540 },
     ),

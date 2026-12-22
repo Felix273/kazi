@@ -51,6 +51,8 @@ lib/
   services/     Firebase, jobs, payments, chat, profile, ratings, and location
   constants/    App-wide constants
 functions/      Firebase Cloud Functions and M-Pesa integration
+admin-dashboard/  Back office website for the Kazi team
+emulator-tests/   Workflow tests and sample data for the emulators
 firestore.rules
 firestore.indexes.json
 storage.rules
@@ -165,6 +167,33 @@ For local backend development:
 firebase emulators:start --only firestore,functions
 ```
 
+## Back office
+
+`admin-dashboard/` is the website the Kazi team uses to check IDs, settle disputes, refunds and withdrawals, suspend accounts, cancel jobs, message users, set category rates and see the finances.
+
+- **It never sends money.** Refunds are a list. Send each one in the M-Pesa portal, then record its receipt.
+- **Every change goes through a Cloud Function** that checks for the `admin: true` claim and records who did it and why in `adminAudit`. Nobody can edit that history from the app or the website.
+- **Everyone on the team can do everything.** Add and remove people on the Team page. The first admin is set up by hand, as described in `TESTING_CHECKLIST.md`.
+- **Sign-in is an email and password only.** There is no second step, so use strong, unique passwords.
+
+Deploy the functions, rules and indexes before using it. To run it against the live project:
+
+```bash
+npm --prefix admin-dashboard install
+npm --prefix admin-dashboard run dev
+```
+
+To try it with made-up data and no real project, keep the first command running (needs Java 21) and use a second terminal for the other:
+
+```bash
+npm --prefix emulator-tests run demo
+NEXT_PUBLIC_USE_EMULATORS=true NEXT_PUBLIC_FIREBASE_PROJECT_ID=demo-kazi npm --prefix admin-dashboard run dev
+```
+
+Then sign in as `admin@example.com` with the password `kazi-demo-1`.
+
+`npm --prefix admin-dashboard run build` writes the finished website to `admin-dashboard/out`, ready for any static host. It is not part of the Firebase Hosting setup in `firebase.json`, which serves the Flutter web app.
+
 ## Validation commands
 
 Run these on a machine with Flutter installed:
@@ -175,6 +204,8 @@ flutter test
 flutter build apk --debug
 npm --prefix functions run lint
 npm --prefix functions test
+npm --prefix admin-dashboard install
+npm --prefix admin-dashboard run build
 npm --prefix emulator-tests install
 npm --prefix emulator-tests test
 ```

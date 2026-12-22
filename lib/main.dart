@@ -43,6 +43,7 @@ import 'screens/shared/settings_screen.dart';
 import 'screens/shared/splash_screen.dart';
 import 'services/analytics_service.dart';
 import 'services/notification_service.dart';
+import 'services/pricing_calculator_service.dart';
 import 'utils/app_strings.dart';
 import 'utils/app_theme.dart';
 
@@ -62,6 +63,10 @@ Future<void> main() async {
           .useFunctionsEmulator('127.0.0.1', 5002);
       FirebaseFirestore.instance.useFirestoreEmulator('127.0.0.1', 8181);
     }
+    // Not awaited, so a slow connection does not hold up the first screen.
+    unawaited(
+      PricingCalculatorService.loadPublishedRates(FirebaseFirestore.instance),
+    );
 
     FlutterError.onError = FirebaseCrashlytics.instance.recordFlutterFatalError;
     ui.PlatformDispatcher.instance.onError = (error, stack) {
