@@ -135,7 +135,7 @@ For real payments, populate all required variables in the environment file:
 - `MPESA_B2C_RESULT_URL`
 - `MPESA_B2C_TIMEOUT_URL`
 
-The callback URLs must be publicly reachable HTTPS endpoints for the deployed Cloud Functions in region `africa-south1`.
+The callback URLs must be publicly reachable HTTPS endpoints for the deployed Cloud Functions in region `africa-south1`. The functions add a one-time secret to each URL and reject callbacks without it, so set the plain URLs only.
 
 ## Deploy Firebase resources
 

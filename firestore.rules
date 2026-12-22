@@ -43,6 +43,14 @@ service cloud.firestore {
       );
     }
 
+    // The server recalculates these before charging; this keeps the amounts shown
+    // to workers honest.
+    function hasStandardFees(jobData) {
+      return math.abs(jobData.employerPaysKES - jobData.salaryKES * 1.1) < 0.01
+        && math.abs(jobData.workerEarnsKES - jobData.salaryKES * 0.95) < 0.01
+        && math.abs(jobData.platformFeeKES - jobData.salaryKES * 0.15) < 0.01;
+    }
+
     match /users/{userId} {
       allow read: if signedIn() || isAdmin();
 
@@ -174,6 +182,7 @@ service cloud.firestore {
         && request.resource.data.employerPaysKES is number
         && request.resource.data.workerEarnsKES is number
         && request.resource.data.platformFeeKES is number
+        && hasStandardFees(request.resource.data)
         && request.resource.data.location is latlng
         && request.resource.data.startDate is timestamp
         && request.resource.data.createdAt is timestamp
@@ -193,6 +202,9 @@ service cloud.firestore {
           && request.resource.data.status == 'open'
           && request.resource.data.employerId == resource.data.employerId
           && request.resource.data.paymentStatus == resource.data.paymentStatus
+          && request.resource.data.salaryKES is number
+          && request.resource.data.salaryKES > 0
+          && hasStandardFees(request.resource.data)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'title',
             'category',

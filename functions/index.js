@@ -1,5 +1,7 @@
 'use strict';
 
+const crypto = require('node:crypto');
+
 const axios = require('axios');
 const admin = require('firebase-admin');
 const functions = require('firebase-functions/v1');
@@ -79,6 +81,145 @@ function timestamp() {
   return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
 }
 
+// Amounts always come from the salary. The totals stored on a job are written by
+// the employer's app, so they are display values and are never charged or paid.
+function jobAmounts(job) {
+  const salary = Number(job.salaryKES);
+  if (!Number.isFinite(salary) || salary <= 0) {
+    throw new functions.https.HttpsError(
+      'failed-precondition',
+      'This job does not have a valid salary.',
+    );
+  }
+  const cents = (value) => Math.round(value * 100) / 100;
+  return {
+    amount: Math.max(1, Math.round(salary * 1.1)),
+    workerEarns: cents(salary * 0.95),
+    platformFee: cents(salary * 0.15),
+  };
+}
+
+function hashCallbackToken(token) {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+// Daraja does not sign callbacks, so each payment gets its own secret URL. Only
+// the hash is stored because users can read their own transactions.
+async function createCallbackUrls(paymentRef, baseUrls) {
+  const token = crypto.randomBytes(32).toString('hex');
+  await paymentRef.set({ callbackTokenHash: hashCallbackToken(token) }, { merge: true });
+  return baseUrls.map((baseUrl) => {
+    const url = new URL(baseUrl);
+    url.searchParams.set('tx', paymentRef.id);
+    url.searchParams.set('token', token);
+    return url.toString();
+  });
+}
+
+async function verifiedCallbackPayment(req, types) {
+  const { tx, token } = req.query || {};
+  if (typeof tx !== 'string' || !/^[\w-]+$/.test(tx) || typeof token !== 'string') {
+    return null;
+  }
+  const snapshot = await db.collection('transactions').doc(tx).get();
+  const payment = snapshot.data();
+  if (!payment?.callbackTokenHash || !types.includes(payment.type)) return null;
+  const expected = Buffer.from(payment.callbackTokenHash, 'hex');
+  const actual = Buffer.from(hashCallbackToken(token), 'hex');
+  if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
+    return null;
+  }
+  return { ...payment, id: snapshot.id };
+}
+
+// After a timeout or gateway error the request may still have been accepted, so
+// money could move. Only a client error or a Daraja error code is a clear no.
+function wasRejectedByMpesa(error) {
+  const status = Number(error.response?.status);
+  return (status >= 400 && status < 500) || Boolean(error.response?.data?.errorCode);
+}
+
+function stkPassword(time) {
+  return Buffer.from(
+    `${process.env.MPESA_SHORTCODE}${process.env.MPESA_PASSKEY}${time}`,
+  ).toString('base64');
+}
+
+// Throws only when the customer definitely was not prompted.
+async function sendStkPush({ paymentRef, amount, phone, reference, description }) {
+  requireMpesaConfig(
+    ['MPESA_SHORTCODE', 'MPESA_PASSKEY', 'MPESA_CALLBACK_URL'],
+    'M-Pesa STK Push',
+  );
+  const accessToken = await getAccessToken();
+  const [callbackUrl] = await createCallbackUrls(paymentRef, [
+    process.env.MPESA_CALLBACK_URL,
+  ]);
+  const time = timestamp();
+  let response;
+  try {
+    response = await axios.post(
+      `${mpesaBaseUrl()}/mpesa/stkpush/v1/processrequest`,
+      {
+        BusinessShortCode: process.env.MPESA_SHORTCODE,
+        Password: stkPassword(time),
+        Timestamp: time,
+        TransactionType: 'CustomerPayBillOnline',
+        Amount: amount,
+        PartyA: phone,
+        PartyB: process.env.MPESA_SHORTCODE,
+        PhoneNumber: phone,
+        CallBackURL: callbackUrl,
+        AccountReference: reference,
+        TransactionDesc: description,
+      },
+      { headers: { Authorization: `Bearer ${accessToken}` }, timeout: 30000 },
+    );
+  } catch (error) {
+    if (wasRejectedByMpesa(error)) throw error;
+    functions.logger.warn('STK push outcome unknown', {
+      transactionId: paymentRef.id,
+      error: error.message,
+    });
+    return null;
+  }
+  if (String(response.data.ResponseCode) !== '0') {
+    throw new Error(response.data.ResponseDescription || 'M-Pesa rejected the request.');
+  }
+  await paymentRef.set(
+    {
+      merchantRequestId: response.data.MerchantRequestID,
+      checkoutRequestId: response.data.CheckoutRequestID,
+      responseCode: response.data.ResponseCode,
+      responseDescription: response.data.ResponseDescription,
+    },
+    { merge: true },
+  );
+  return response.data.CheckoutRequestID;
+}
+
+function flagPaymentForReview(transaction, paymentRef, payment, message, receipt) {
+  transaction.set(
+    paymentRef,
+    {
+      status: 'needs_review',
+      reviewReason: message,
+      mpesaReceiptNumber: receipt || null,
+      completedAt: admin.firestore.FieldValue.serverTimestamp(),
+    },
+    { merge: true },
+  );
+  transaction.set(db.collection('adminAlerts').doc(`payment_${paymentRef.id}`), {
+    userId: payment.userId || null,
+    type: 'payment_review',
+    message,
+    jobId: payment.jobId || null,
+    transactionId: paymentRef.id,
+    status: 'open',
+    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+  });
+}
+
 async function sendNotificationToUser(userId, title, body, data = {}) {
   if (!userId) return;
   const userSnapshot = await db.collection('users').doc(userId).get();
@@ -150,32 +291,30 @@ async function finalizeHiring({ jobId, applicationId, transactionId, receipt }) 
       transaction.get(applicationRef),
       transaction.get(transactionRef),
     ]);
-    if (!jobSnapshot.exists || !applicationSnapshot.exists) {
-      throw new Error('Job or application no longer exists.');
-    }
-    const job = jobSnapshot.data();
-    const application = applicationSnapshot.data();
+    const payment = paymentSnapshot.data();
+    const job = jobSnapshot.data() || {};
+    const application = applicationSnapshot.data() || {};
 
-    if (job.status === 'hired' && job.hiredWorkerId === application.workerId) {
-      transaction.set(
-        transactionRef,
-        {
-          status: 'escrowed',
-          mpesaReceiptNumber: receipt || paymentSnapshot.data()?.mpesaReceiptNumber || null,
-          completedAt: paymentSnapshot.data()?.completedAt ||
-            admin.firestore.FieldValue.serverTimestamp(),
-        },
-        { merge: true },
-      );
-      return {
-        employerId: job.employerId,
-        workerId: application.workerId,
-        job,
-        alreadyFinalized: true,
-      };
+    if (['escrowed', 'frozen', 'needs_review'].includes(payment.status)) {
+      // checkHirePayment can settle first, and only the callback has the receipt.
+      if (receipt && !payment.mpesaReceiptNumber) {
+        transaction.update(transactionRef, { mpesaReceiptNumber: receipt });
+      }
+      return { alreadyFinalized: true };
     }
-    if (!['open', 'payment_pending'].includes(job.status)) {
-      throw new Error('Job is not available for hiring.');
+    const isCurrentPayment =
+      job.status === 'payment_pending' && job.pendingTransactionId === transactionId;
+    // A payment we gave up on can still succeed. Honour it if nothing changed.
+    const canStillHire = job.status === 'open' && application.status === 'pending';
+    if (!isCurrentPayment && !canStillHire) {
+      flagPaymentForReview(
+        transaction,
+        transactionRef,
+        payment,
+        'Payment received, but the job was no longer available for hiring. Refund needed.',
+        receipt,
+      );
+      return { alreadyFinalized: true };
     }
 
     transaction.update(jobRef, {
@@ -186,7 +325,11 @@ async function finalizeHiring({ jobId, applicationId, transactionId, receipt }) 
       hiredApplicationId: applicationId,
       hiredAt: admin.firestore.FieldValue.serverTimestamp(),
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      employerPaysKES: payment.amount,
+      workerEarnsKES: payment.workerEarns,
+      platformFeeKES: payment.platformFee,
       pendingWorkerId: admin.firestore.FieldValue.delete(),
+      pendingTransactionId: admin.firestore.FieldValue.delete(),
     });
     transaction.update(applicationRef, {
       status: 'accepted',
@@ -244,20 +387,25 @@ async function revertFailedHiring(transactionData, resultDescription) {
     .doc(transactionData.applicationId);
   const transactionRef = db.collection('transactions').doc(transactionData.id);
   await db.runTransaction(async (transaction) => {
-    const jobSnapshot = await transaction.get(jobRef);
-    if (jobSnapshot.exists && jobSnapshot.data().status === 'payment_pending') {
+    const [jobSnapshot, paymentSnapshot] = await Promise.all([
+      transaction.get(jobRef),
+      transaction.get(transactionRef),
+    ]);
+    if (paymentSnapshot.data()?.status !== 'pending') return;
+    const job = jobSnapshot.data();
+    if (
+      job?.status === 'payment_pending' &&
+      job.pendingTransactionId === transactionData.id
+    ) {
       transaction.update(jobRef, {
         status: 'open',
         paymentStatus: 'failed',
         pendingWorkerId: admin.firestore.FieldValue.delete(),
+        pendingTransactionId: admin.firestore.FieldValue.delete(),
         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
       });
+      transaction.update(applicationRef, { status: 'pending' });
     }
-    transaction.set(
-      applicationRef,
-      { status: 'pending' },
-      { merge: true },
-    );
     transaction.set(
       transactionRef,
       {
@@ -314,15 +462,13 @@ exports.initiateSTKPush = callable.onCall(async (data, context) => {
       );
     }
 
-    const salary = Number(job.salaryKES || 0);
-    const amount = Math.max(1, Math.round(Number(job.employerPaysKES || salary * 1.1)));
-    const workerEarns = Number(job.workerEarnsKES || salary * 0.95);
-    const platformFee = Number(job.platformFeeKES || salary * 0.15);
+    const { amount, workerEarns, platformFee } = jobAmounts(job);
 
     transaction.update(jobRef, {
       status: 'payment_pending',
       paymentStatus: 'pending',
       pendingWorkerId: workerId,
+      pendingTransactionId: paymentRef.id,
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
     });
     transaction.update(applicationRef, { status: 'payment_pending' });
@@ -338,9 +484,10 @@ exports.initiateSTKPush = callable.onCall(async (data, context) => {
       platformFee,
       phone,
       status: 'pending',
+      ...(isMockPayments() ? { isDemo: true } : {}),
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
     });
-    return { amount, workerEarns, platformFee };
+    return { amount };
   });
 
   if (isMockPayments()) {
@@ -354,52 +501,16 @@ exports.initiateSTKPush = callable.onCall(async (data, context) => {
   }
 
   try {
-    requireMpesaConfig(
-      ['MPESA_SHORTCODE', 'MPESA_PASSKEY', 'MPESA_CALLBACK_URL'],
-      'M-Pesa STK Push',
-    );
-    const token = await getAccessToken();
-    const time = timestamp();
-    const password = Buffer.from(
-      `${process.env.MPESA_SHORTCODE}${process.env.MPESA_PASSKEY}${time}`,
-    ).toString('base64');
-    const response = await axios.post(
-      `${mpesaBaseUrl()}/mpesa/stkpush/v1/processrequest`,
-      {
-        BusinessShortCode: process.env.MPESA_SHORTCODE,
-        Password: password,
-        Timestamp: time,
-        TransactionType: 'CustomerPayBillOnline',
-        Amount: payment.amount,
-        PartyA: phone,
-        PartyB: process.env.MPESA_SHORTCODE,
-        PhoneNumber: phone,
-        CallBackURL: process.env.MPESA_CALLBACK_URL,
-        AccountReference: `KAZI-${jobId.substring(0, 12)}`,
-        TransactionDesc: 'Kazi job escrow',
-      },
-      {
-        headers: { Authorization: `Bearer ${token}` },
-        timeout: 30000,
-      },
-    );
-
-    await paymentRef.set(
-      {
-        merchantRequestId: response.data.MerchantRequestID,
-        checkoutRequestId: response.data.CheckoutRequestID,
-        responseCode: response.data.ResponseCode,
-        responseDescription: response.data.ResponseDescription,
-      },
-      { merge: true },
-    );
-    return {
-      status: 'pending',
-      transactionId: paymentRef.id,
-      checkoutRequestId: response.data.CheckoutRequestID,
-    };
+    await sendStkPush({
+      paymentRef,
+      amount: payment.amount,
+      phone,
+      reference: `KAZI-${jobId.substring(0, 12)}`,
+      description: 'Kazi job escrow',
+    });
+    return { status: 'pending', transactionId: paymentRef.id };
   } catch (error) {
-    functions.logger.error('STK push failed', error.response?.data || error);
+    functions.logger.error('STK push failed', error.response?.data || error.message);
     await revertFailedHiring(
       { id: paymentRef.id, jobId, applicationId },
       error.response?.data?.errorMessage || error.message,
@@ -410,6 +521,66 @@ exports.initiateSTKPush = callable.onCall(async (data, context) => {
       error.response?.data?.errorMessage || 'M-Pesa request failed.',
     );
   }
+});
+
+// Lets the employer's app settle a payment whose callback is late or lost.
+const UNCONFIRMED_PAYMENT_TTL_MS = 10 * 60 * 1000;
+
+exports.checkHirePayment = callable.onCall(async (data, context) => {
+  const employerId = requireAuth(context);
+  const transactionId = data?.transactionId;
+  if (typeof transactionId !== 'string' || !/^[\w-]+$/.test(transactionId)) {
+    throw new functions.https.HttpsError('invalid-argument', 'transactionId is required.');
+  }
+  const paymentRef = db.collection('transactions').doc(transactionId);
+  const payment = (await paymentRef.get()).data();
+  if (!payment || payment.type !== 'job_payment' || payment.employerId !== employerId) {
+    throw new functions.https.HttpsError('not-found', 'Payment not found.');
+  }
+  if (payment.status !== 'pending') return { status: payment.status };
+
+  if (!payment.checkoutRequestId) {
+    // We never learned whether M-Pesa accepted this one, so it cannot be queried.
+    const age = Date.now() - (payment.createdAt?.toMillis?.() ?? Date.now());
+    if (age > UNCONFIRMED_PAYMENT_TTL_MS) {
+      await settlePayment({ ...payment, id: transactionId }, {
+        success: false,
+        reason: 'M-Pesa did not confirm this payment.',
+      });
+    }
+  } else {
+    let result;
+    try {
+      const accessToken = await getAccessToken();
+      const time = timestamp();
+      const response = await axios.post(
+        `${mpesaBaseUrl()}/mpesa/stkpushquery/v1/query`,
+        {
+          BusinessShortCode: process.env.MPESA_SHORTCODE,
+          Password: stkPassword(time),
+          Timestamp: time,
+          CheckoutRequestID: payment.checkoutRequestId,
+        },
+        { headers: { Authorization: `Bearer ${accessToken}` }, timeout: 20000 },
+      );
+      result = response.data;
+    } catch (error) {
+      // Daraja answers with an HTTP error while the prompt is still open.
+      functions.logger.info('STK query has no result yet', {
+        transactionId,
+        error: error.response?.data?.errorMessage || error.message,
+      });
+    }
+    const resultCode = String(result?.ResultCode ?? '');
+    const isFinal = /^\d+$/.test(resultCode) && resultCode !== '4999';
+    if (isFinal) {
+      await settlePayment({ ...payment, id: transactionId }, {
+        success: resultCode === '0',
+        reason: result.ResultDesc,
+      });
+    }
+  }
+  return { status: (await paymentRef.get()).data().status };
 });
 
 exports.mockHireApplicant = callable.onCall(async (data, context) => {
@@ -472,10 +643,7 @@ exports.mockHireApplicant = callable.onCall(async (data, context) => {
       );
     }
 
-    const salary = Number(job.salaryKES || 0);
-    const amount = Math.max(1, Math.round(Number(job.employerPaysKES || salary * 1.1)));
-    const workerEarns = Number(job.workerEarnsKES || salary * 0.95);
-    const platformFee = Number(job.platformFeeKES || salary * 0.15);
+    const { amount, workerEarns, platformFee } = jobAmounts(job);
 
     transaction.update(jobRef, {
       status: 'hired',
@@ -539,49 +707,74 @@ exports.mockHireApplicant = callable.onCall(async (data, context) => {
   };
 });
 
+async function settlePayment(payment, { success, receipt, reason }) {
+  if (success && payment.type === 'job_payment') {
+    await finalizeHiring({
+      jobId: payment.jobId,
+      applicationId: payment.applicationId,
+      transactionId: payment.id,
+      receipt,
+    });
+  } else if (success) {
+    await finalizeBoost(payment, receipt);
+  } else if (payment.type === 'job_payment') {
+    await revertFailedHiring(payment, reason);
+  } else {
+    const paymentRef = db.collection('transactions').doc(payment.id);
+    await db.runTransaction(async (transaction) => {
+      const current = (await transaction.get(paymentRef)).data();
+      if (current?.status !== 'pending') return;
+      transaction.update(paymentRef, {
+        status: 'failed',
+        failureReason: reason || 'M-Pesa payment failed.',
+        completedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+    });
+  }
+}
+
 exports.mpesaCallback = functions.region(REGION).https.onRequest(async (req, res) => {
   try {
+    const payment = await verifiedCallbackPayment(req, ['job_payment', 'boost']);
+    if (!payment) {
+      functions.logger.warn('Rejected unverified STK callback');
+      res.status(403).json({ ResultCode: 1, ResultDesc: 'Forbidden' });
+      return;
+    }
     const callback = req.body?.Body?.stkCallback;
-    if (!callback?.CheckoutRequestID) {
+    const resultCode = Number(callback?.ResultCode ?? NaN);
+    if (
+      !callback?.CheckoutRequestID ||
+      !Number.isInteger(resultCode) ||
+      (payment.checkoutRequestId &&
+        payment.checkoutRequestId !== callback.CheckoutRequestID)
+    ) {
       res.status(400).json({ ResultCode: 1, ResultDesc: 'Invalid callback' });
       return;
     }
-    const paymentSnapshot = await db
-      .collection('transactions')
-      .where('checkoutRequestId', '==', callback.CheckoutRequestID)
-      .limit(1)
-      .get();
-    if (paymentSnapshot.empty) {
-      res.status(200).json({ ResultCode: 0, ResultDesc: 'Unknown transaction ignored' });
-      return;
-    }
-    const paymentDoc = paymentSnapshot.docs[0];
-    const payment = { id: paymentDoc.id, ...paymentDoc.data() };
     const metadata = callback.CallbackMetadata?.Item || [];
-    const receipt = metadata.find((item) => item.Name === 'MpesaReceiptNumber')?.Value;
+    const valueOf = (name) => metadata.find((item) => item.Name === name)?.Value;
+    const receipt = valueOf('MpesaReceiptNumber');
 
-    if (Number(callback.ResultCode) === 0) {
-      if (payment.type === 'job_payment') {
-        await finalizeHiring({
-          jobId: payment.jobId,
-          applicationId: payment.applicationId,
-          transactionId: payment.id,
+    if (resultCode === 0 && Number(valueOf('Amount')) !== payment.amount) {
+      const paymentRef = db.collection('transactions').doc(payment.id);
+      await db.runTransaction(async (transaction) => {
+        const current = (await transaction.get(paymentRef)).data();
+        if (!['pending', 'failed'].includes(current.status)) return;
+        flagPaymentForReview(
+          transaction,
+          paymentRef,
+          payment,
+          `M-Pesa reported KES ${valueOf('Amount')} but KES ${payment.amount} was expected.`,
           receipt,
-        });
-      } else if (payment.type === 'boost') {
-        await finalizeBoost(payment, receipt);
-      }
-    } else if (payment.type === 'job_payment') {
-      await revertFailedHiring(payment, callback.ResultDesc);
+        );
+      });
     } else {
-      await paymentDoc.ref.set(
-        {
-          status: 'failed',
-          failureReason: callback.ResultDesc,
-          completedAt: admin.firestore.FieldValue.serverTimestamp(),
-        },
-        { merge: true },
-      );
+      await settlePayment(payment, {
+        success: resultCode === 0,
+        receipt,
+        reason: callback.ResultDesc,
+      });
     }
     res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted' });
   } catch (error) {
@@ -704,11 +897,13 @@ async function releaseJobPayment(jobId, actorId) {
     if (![job.hiredWorkerId, job.employerId].includes(actorId)) {
       throw new functions.https.HttpsError('permission-denied', 'Not a job participant.');
     }
-    if (job.paymentStatus === 'released') {
-      const releasedAmount = Number(
-        job.workerEarnsKES || Number(job.salaryKES || 0) * 0.95,
-      );
-      return { amount: releasedAmount, alreadyReleased: true, job };
+    const earningSnapshot = await transaction.get(earningRef);
+    if (earningSnapshot.exists) {
+      // Resolving a dispute resets paymentStatus, so check the ledger instead.
+      if (job.paymentStatus !== 'released') {
+        transaction.update(jobRef, { paymentStatus: 'released' });
+      }
+      return { amount: Number(earningSnapshot.data().amount), alreadyReleased: true, job };
     }
     if (job.paymentStatus !== 'escrowed') {
       throw new functions.https.HttpsError(
@@ -718,7 +913,30 @@ async function releaseJobPayment(jobId, actorId) {
     }
 
     const workerId = job.hiredWorkerId;
-    const amount = Number(job.workerEarnsKES || Number(job.salaryKES || 0) * 0.95);
+    const paymentsSnapshot = await transaction.get(
+      db
+        .collection('transactions')
+        .where('jobId', '==', jobId)
+        .where('type', '==', 'job_payment')
+        .where('status', 'in', ['escrowed', 'frozen']),
+    );
+    const payment = paymentsSnapshot.docs[0]?.data();
+    if (!payment || payment.workerId !== workerId) {
+      throw new functions.https.HttpsError(
+        'failed-precondition',
+        'No payment was received for this job.',
+      );
+    }
+    const isDemo =
+      payment.isDemo || /^(MOCK|DEMO)-/.test(payment.mpesaReceiptNumber || '');
+    if (isDemo && !isMockPayments()) {
+      throw new functions.https.HttpsError(
+        'failed-precondition',
+        'This job was hired with a demo payment, so there is no money to release.',
+      );
+    }
+    // Never credit more than the employer actually paid.
+    const amount = Math.min(Number(payment.workerEarns), Number(payment.amount));
     const walletRef = db.collection('wallets').doc(workerId);
     const userRef = db.collection('users').doc(workerId);
     const walletSnapshot = await transaction.get(walletRef);
@@ -949,8 +1167,14 @@ exports.initiateB2CPayout = callable.onCall(async (data, context) => {
     );
   }
 
+  let requestSent = false;
   try {
     const token = await getAccessToken();
+    const [resultUrl, timeoutUrl] = await createCallbackUrls(payoutRef, [
+      process.env.MPESA_B2C_RESULT_URL,
+      process.env.MPESA_B2C_TIMEOUT_URL,
+    ]);
+    requestSent = true;
     const response = await axios.post(
       `${mpesaBaseUrl()}/mpesa/b2c/v1/paymentrequest`,
       {
@@ -961,8 +1185,8 @@ exports.initiateB2CPayout = callable.onCall(async (data, context) => {
         PartyA: process.env.MPESA_B2C_SHORTCODE,
         PartyB: phone,
         Remarks: 'Kazi wallet withdrawal',
-        QueueTimeOutURL: process.env.MPESA_B2C_TIMEOUT_URL,
-        ResultURL: process.env.MPESA_B2C_RESULT_URL,
+        QueueTimeOutURL: timeoutUrl,
+        ResultURL: resultUrl,
         Occasion: `KAZI-${workerId.substring(0, 8)}`,
       },
       { headers: { Authorization: `Bearer ${token}` }, timeout: 30000 },
@@ -980,6 +1204,15 @@ exports.initiateB2CPayout = callable.onCall(async (data, context) => {
       conversationId: response.data.ConversationID,
     };
   } catch (error) {
+    if (requestSent && !wasRejectedByMpesa(error)) {
+      // The payout may have gone through. Refunding now could pay twice, so wait
+      // for the result callback.
+      functions.logger.error('B2C outcome unknown', {
+        transactionId: payoutRef.id,
+        error: error.message,
+      });
+      return { status: 'processing', transactionId: payoutRef.id };
+    }
     await db.runTransaction(async (transaction) => {
       transaction.set(
         walletRef,
@@ -998,18 +1231,25 @@ exports.initiateB2CPayout = callable.onCall(async (data, context) => {
   }
 });
 
-async function completeB2C(req, isTimeout) {
-  const body = req.body?.Result || req.body;
-  const conversationId = body?.ConversationID;
-  if (!conversationId) return;
-  const snapshot = await db
-    .collection('transactions')
-    .where('conversationId', '==', conversationId)
-    .limit(1)
-    .get();
-  if (snapshot.empty) return;
+async function completeB2C(req, res, isTimeout) {
+  const verified = await verifiedCallbackPayment(req, ['withdrawal']);
+  if (!verified) {
+    functions.logger.warn('Rejected unverified B2C callback');
+    res.status(403).json({ ResultCode: 1, ResultDesc: 'Forbidden' });
+    return;
+  }
+  const body = req.body?.Result || req.body || {};
+  if (
+    (!isTimeout && !Number.isInteger(Number(body.ResultCode ?? NaN))) ||
+    (verified.conversationId &&
+      body.ConversationID &&
+      verified.conversationId !== body.ConversationID)
+  ) {
+    res.status(400).json({ ResultCode: 1, ResultDesc: 'Invalid callback' });
+    return;
+  }
 
-  const payoutRef = snapshot.docs[0].ref;
+  const payoutRef = db.collection('transactions').doc(verified.id);
   const success = !isTimeout && Number(body.ResultCode) === 0;
   await db.runTransaction(async (transaction) => {
     const currentSnapshot = await transaction.get(payoutRef);
@@ -1034,16 +1274,15 @@ async function completeB2C(req, isTimeout) {
       { merge: true },
     );
   });
+  res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted' });
 }
 
 exports.mpesaB2CResult = functions.region(REGION).https.onRequest(async (req, res) => {
-  await completeB2C(req, false);
-  res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted' });
+  await completeB2C(req, res, false);
 });
 
 exports.mpesaB2CTimeout = functions.region(REGION).https.onRequest(async (req, res) => {
-  await completeB2C(req, true);
-  res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted' });
+  await completeB2C(req, res, true);
 });
 
 const BOOST_TIERS = {
@@ -1152,39 +1391,13 @@ exports.initiateBoostPayment = callable.onCall(async (data, context) => {
   }
 
   try {
-    requireMpesaConfig(
-      ['MPESA_SHORTCODE', 'MPESA_PASSKEY', 'MPESA_CALLBACK_URL'],
-      'M-Pesa STK Push',
-    );
-    const token = await getAccessToken();
-    const time = timestamp();
-    const password = Buffer.from(
-      `${process.env.MPESA_SHORTCODE}${process.env.MPESA_PASSKEY}${time}`,
-    ).toString('base64');
-    const response = await axios.post(
-      `${mpesaBaseUrl()}/mpesa/stkpush/v1/processrequest`,
-      {
-        BusinessShortCode: process.env.MPESA_SHORTCODE,
-        Password: password,
-        Timestamp: time,
-        TransactionType: 'CustomerPayBillOnline',
-        Amount: config.amount,
-        PartyA: phone,
-        PartyB: process.env.MPESA_SHORTCODE,
-        PhoneNumber: phone,
-        CallBackURL: process.env.MPESA_CALLBACK_URL,
-        AccountReference: `BOOST-${jobId.substring(0, 12)}`,
-        TransactionDesc: `Kazi ${tier} boost`,
-      },
-      { headers: { Authorization: `Bearer ${token}` }, timeout: 30000 },
-    );
-    await paymentRef.set(
-      {
-        checkoutRequestId: response.data.CheckoutRequestID,
-        merchantRequestId: response.data.MerchantRequestID,
-      },
-      { merge: true },
-    );
+    await sendStkPush({
+      paymentRef,
+      amount: config.amount,
+      phone,
+      reference: `BOOST-${jobId.substring(0, 12)}`,
+      description: `Kazi ${tier} boost`,
+    });
     return { status: 'pending', transactionId: paymentRef.id };
   } catch (error) {
     await paymentRef.set(
@@ -1485,6 +1698,7 @@ exports.fileDispute = callable.onCall(async (data, context) => {
       .collection('transactions')
       .where('jobId', '==', jobId)
       .where('type', '==', 'job_payment')
+      .where('status', '==', 'escrowed')
       .limit(1)
       .get();
     if (!paymentSnapshot.empty) {
