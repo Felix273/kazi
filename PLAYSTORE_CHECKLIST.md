@@ -123,7 +123,7 @@ kazi, nairobi jobs, find work, mpesa jobs, casual labour
 | Data Type | Required | Purpose |
 |---|---|---|
 | Phone number | Yes | Account verification, M-Pesa payments |
-| Location | Yes | Job matching by proximity |
+| Location | Yes | Job matching by proximity, exact job pin, arrival verification |
 | Name | Yes | User profiles and job listings |
 | Email | No | Optional account recovery |
 | Photos | Optional | ID verification, dispute evidence |
@@ -136,6 +136,7 @@ kazi, nairobi jobs, find work, mpesa jobs, casual labour
 |---|---|---|
 | Phone number | Payment processors | M-Pesa STK Push |
 | Location | Other users (approximate) | Job matching |
+| Exact job location | The hired worker only | Finding the job and checking in |
 | Name/Job info | Other users | Application matching |
 | Crash data | Firebase/Google | App stability |
 | Analytics | Firebase/Google | App improvement |

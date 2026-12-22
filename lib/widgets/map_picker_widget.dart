@@ -502,7 +502,7 @@ class _SelectedLocationPanel extends StatelessWidget {
               ),
               const SizedBox(height: AppSpacing.xs),
               Text(
-                'The selected coordinates will be used for nearby matching and arrival verification.',
+                'Only you, the worker you hire and Kazi support can see this pin. It is used to verify arrival.',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: scheme.onSurfaceVariant,

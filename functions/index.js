@@ -796,6 +796,19 @@ function distanceKm(first, second) {
   return 2 * earthRadius * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+// Jobs only hold their neighborhood's centre. The exact pin is private, and jobs
+// posted before pins existed may not have one.
+async function getWorkSite(jobId, job, getDocument = (ref) => ref.get()) {
+  const snapshot = await getDocument(db.collection('jobLocations').doc(jobId));
+  const pin = snapshot.data()?.location;
+  return {
+    location: pin || job.location,
+    hint: pin
+      ? ''
+      : ' The employer has not added the exact location yet. Ask them to add it on the job page.',
+  };
+}
+
 exports.recordCheckIn = callable.onCall(async (data, context) => {
   const workerId = requireAuth(context);
   const { jobId, latitude, longitude } = data || {};
@@ -825,15 +838,12 @@ exports.recordCheckIn = callable.onCall(async (data, context) => {
         alreadyCheckedIn: true,
       };
     }
-    const jobLocation = job.location;
-    const proximity = distanceKm(userLocation, {
-      latitude: jobLocation.latitude,
-      longitude: jobLocation.longitude,
-    });
+    const site = await getWorkSite(jobId, job, (ref) => transaction.get(ref));
+    const proximity = distanceKm(userLocation, site.location);
     if (proximity > 0.6) {
       throw new functions.https.HttpsError(
         'failed-precondition',
-        `You are ${(proximity * 1000).toFixed(0)} metres from the job location.`,
+        `You are ${(proximity * 1000).toFixed(0)} metres from the job location.${site.hint}`,
       );
     }
 
@@ -1018,13 +1028,8 @@ exports.recordCheckOut = callable.onCall(async (data, context) => {
     );
   }
   const job = jobSnapshot.data();
-  const jobLocation = job.location;
-  if (
-    distanceKm(userLocation, {
-      latitude: jobLocation.latitude,
-      longitude: jobLocation.longitude,
-    }) > 0.8
-  ) {
+  const site = await getWorkSite(jobId, job);
+  if (distanceKm(userLocation, site.location) > 0.8) {
     throw new functions.https.HttpsError(
       'failed-precondition',
       'You are too far from the job location to check out.',

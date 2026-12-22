@@ -6,10 +6,12 @@ import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
 import '../../constants/app_constants.dart';
+import '../../services/job_location_service.dart';
 import '../../services/job_service.dart';
 import '../../services/pricing_calculator_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/widget_builder.dart';
+import 'job_pin_screen.dart';
 
 class PostJobScreen extends StatefulWidget {
   const PostJobScreen({super.key});
@@ -43,6 +45,7 @@ class _PostJobScreenState extends State<PostJobScreen> {
 
   double? _selectedLat;
   double? _selectedLng;
+  GeoPoint? _pin;
   String? _selectedNeighborhood;
   String _employerPhone = '';
 
@@ -202,7 +205,9 @@ class _PostJobScreenState extends State<PostJobScreen> {
       },
     );
 
-    if (selected == null || !mounted) return;
+    if (selected == null || !mounted || selected == _selectedNeighborhood) {
+      return;
+    }
 
     setState(() {
       _selectedNeighborhood = selected;
@@ -238,6 +243,26 @@ class _PostJobScreenState extends State<PostJobScreen> {
 
     _selectedLat = coordinate.$1;
     _selectedLng = coordinate.$2;
+    // A pin in the previous neighborhood would be misleading.
+    _pin = null;
+  }
+
+  Future<void> _placePin() async {
+    if (_selectedLat == null || _selectedLng == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Choose a neighborhood first.')),
+      );
+      return;
+    }
+
+    final pin = await JobPinScreen.open(
+      context,
+      neighborhoodCentre: GeoPoint(_selectedLat!, _selectedLng!),
+      pin: _pin,
+    );
+    if (pin == null || !mounted) return;
+
+    setState(() => _pin = pin);
   }
 
   Map<String, double> get _paymentBreakdown {
@@ -261,6 +286,14 @@ class _PostJobScreenState extends State<PostJobScreen> {
         _selectedLng == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Choose a location for this job.')),
+      );
+      return;
+    }
+
+    final pin = _pin;
+    if (pin == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Pin the exact job location on the map.')),
       );
       return;
     }
@@ -309,7 +342,8 @@ class _PostJobScreenState extends State<PostJobScreen> {
 
       final jobReference = FirebaseFirestore.instance.collection('jobs').doc();
 
-      await jobReference.set({
+      final batch = FirebaseFirestore.instance.batch();
+      batch.set(jobReference, {
         'title': _titleController.text.trim(),
         'category': _selectedCategory,
         'description': _descriptionController.text.trim(),
@@ -336,6 +370,11 @@ class _PostJobScreenState extends State<PostJobScreen> {
         'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
       });
+      batch.set(
+        JobLocationService.reference(jobReference.id),
+        JobLocationService.toMap(pin),
+      );
+      await batch.commit();
 
       if (!mounted) return;
 
@@ -915,6 +954,17 @@ class _PostJobScreenState extends State<PostJobScreen> {
                                 'Choose a neighborhood',
                             placeholder: _selectedNeighborhood == null,
                             onTap: _pickLocation,
+                          ),
+                          const SizedBox(height: AppSpacing.sm),
+                          _SelectionTile(
+                            icon: Icons.push_pin_outlined,
+                            label:
+                                'Exact location (only your hired worker sees it)',
+                            value: _pin == null
+                                ? 'Pin the place on the map'
+                                : 'Pin placed. Tap to change',
+                            placeholder: _pin == null,
+                            onTap: _placePin,
                           ),
                           const SizedBox(height: AppSpacing.sm),
                           _UrgencyControl(

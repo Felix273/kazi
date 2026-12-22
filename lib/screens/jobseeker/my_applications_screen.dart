@@ -7,6 +7,7 @@ import 'package:intl/intl.dart';
 
 import '../../models/rating_model.dart';
 import '../../services/chat_service.dart';
+import '../../services/job_location_service.dart';
 import '../../services/rating_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/widget_builder.dart';
@@ -281,13 +282,26 @@ class _MyApplicationsScreenState extends ConsumerState<MyApplicationsScreen> {
           .get();
 
       final data = document.data();
-      final location = data?['location'] as GeoPoint?;
+      final pin = await JobLocationService.get(jobId);
+      // Jobs posted before pins existed only have their neighborhood's centre.
+      final location = pin ?? data?['location'] as GeoPoint?;
 
       if (data == null || location == null) {
         throw StateError('The job location could not be found.');
       }
 
       if (!mounted) return;
+
+      if (pin == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'This map shows the neighborhood only. Ask the employer in chat to add the exact location.',
+            ),
+            duration: Duration(seconds: 6),
+          ),
+        );
+      }
 
       context.push(
         '/jobseeker/checkin',

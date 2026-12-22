@@ -188,7 +188,8 @@ service cloud.firestore {
         && request.resource.data.location is latlng
         && request.resource.data.startDate is timestamp
         && request.resource.data.createdAt is timestamp
-        && request.resource.data.updatedAt is timestamp;
+        && request.resource.data.updatedAt is timestamp
+        && existsAfter(/databases/$(database)/documents/jobLocations/$(jobId));
 
       allow update: if signedIn() && (
         employerEditsOpenJob() ||
@@ -252,6 +253,33 @@ service cloud.firestore {
           && !exists(applicationPath)
           && existsAfter(applicationPath);
       }
+    }
+
+    // The exact place of a job. Everyone else only sees the job's neighborhood.
+    match /jobLocations/{jobId} {
+      function canSeeExactLocation(jobData) {
+        return jobData.employerId == request.auth.uid || (
+          jobData.status == 'hired' &&
+          jobData.get('hiredWorkerId', '') == request.auth.uid
+        );
+      }
+
+      // Locked after check-in, so the pin cannot be moved to block check-out.
+      function canPlacePin(jobData) {
+        return jobData.employerId == request.auth.uid
+          && jobData.status in ['open', 'payment_pending', 'hired']
+          && jobData.get('workStatus', '') != 'in_progress';
+      }
+
+      allow read: if isAdmin() || (signedIn() && canSeeExactLocation(job(jobId)));
+
+      allow create, update: if signedIn()
+        && canPlacePin(getAfter(/databases/$(database)/documents/jobs/$(jobId)).data)
+        && request.resource.data.keys().hasOnly(['location', 'updatedAt'])
+        && request.resource.data.location is latlng
+        && request.resource.data.updatedAt is timestamp;
+
+      allow delete: if false;
     }
 
     match /applications/{applicationId} {

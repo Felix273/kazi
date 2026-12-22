@@ -457,3 +457,39 @@ test('getChatPartner shares only a name and photo, and only within the chat', as
   await assert.rejects(as('employer1', 'missing'), { code: 'permission-denied' });
   await assert.rejects(kazi.getChatPartner.run({ chatId: 'c1' }, {}), { code: 'unauthenticated' });
 });
+
+// --- Check-in and check-out against the private pin ---
+
+const centre = { latitude: -1.3167, longitude: 36.7167 };
+const pin = { latitude: -1.35, longitude: 36.7 }; // about 4 km from the centre
+const atWork = { auth: { uid: 'worker1', token: {} } };
+
+function hiredJob(withPin) {
+  Object.assign(job(), { status: 'hired', hiredWorkerId: 'worker1', location: centre });
+  if (withPin) store.set('jobLocations/job1', { location: pin });
+}
+const checkIn = (at) => kazi.recordCheckIn.run({ jobId: 'job1', ...at }, atWork);
+const checkOut = (at) => kazi.recordCheckOut.run({ jobId: 'job1', ...at }, atWork);
+
+test('check-in and check-out use the pin, not the neighborhood centre', async () => {
+  goLive();
+  await hire();
+  await post(kazi.mpesaCallback, requests.stk.CallBackURL, stkBody());
+  hiredJob(true);
+
+  await assert.rejects(checkIn(centre), (error) => {
+    assert.equal(error.code, 'failed-precondition');
+    assert.doesNotMatch(error.message, /has not added/);
+    return true;
+  });
+  assert.equal((await checkIn(pin)).status, 'in_progress');
+  await assert.rejects(checkOut(centre), { code: 'failed-precondition' });
+  assert.equal((await checkOut(pin)).status, 'completed');
+  assert.equal(store.get('wallets/worker1').balanceKES, 950);
+});
+
+test('older jobs without a pin fall back to the centre and explain why', async () => {
+  hiredJob(false);
+  await assert.rejects(checkIn(pin), /has not added the exact location yet/);
+  assert.equal((await checkIn(centre)).status, 'in_progress');
+});

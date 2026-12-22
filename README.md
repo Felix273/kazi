@@ -146,7 +146,9 @@ firebase use kazi-e81ea
 firebase deploy --only firestore:rules,firestore:indexes,storage,functions
 ```
 
-When upgrading a project whose jobs still contain `employerPhone`, deploy the functions first, then release the app, then deploy the Firestore rules (older app versions cannot post jobs or show chat names under the new rules). Finally, remove the old phone numbers. The script only counts them unless you pass `--apply`:
+The functions, the Firestore rules and the app must be upgraded together. Older app versions cannot post jobs or show chat names under the current rules, and the current app cannot post jobs under older rules because it stores the exact job location in `jobLocations`. If people already use an older version, prepare transitional rules that accept both before releasing.
+
+If existing jobs still contain `employerPhone`, remove it after the upgrade. The script only counts the affected jobs unless you pass `--apply`:
 
 ```bash
 cd functions
