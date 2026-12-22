@@ -131,6 +131,11 @@ class _ViewApplicantsScreenState extends State<ViewApplicantsScreen> {
             stream: FirebaseFirestore.instance
                 .collection('applications')
                 .where('jobId', isEqualTo: widget.jobId)
+                // The database only allows employers to list their own applicants.
+                .where(
+                  'employerId',
+                  isEqualTo: FirebaseAuth.instance.currentUser?.uid ?? '',
+                )
                 .orderBy('appliedAt', descending: false)
                 .snapshots(),
             builder: (context, applicationSnapshot) {

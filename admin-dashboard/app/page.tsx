@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { collection, onSnapshot } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import { isActiveJob, jobMoney } from "@/lib/jobMoney";
 import {
   Briefcase,
   ShieldCheck,
@@ -98,13 +99,11 @@ export default function DashboardOverview() {
         snapshot.docs.forEach((doc) => {
           const data = doc.data();
           const status = data.status || "open";
-          const budget = typeof data.budget === "number" ? data.budget : 0;
+          const money = jobMoney(data);
           const cat = data.category || "General";
 
-          if (status === "open" || status === "in_progress") {
-            activeCount++;
-            escrowSum += budget;
-          }
+          if (isActiveJob(data)) activeCount++;
+          escrowSum += money.held;
 
           catCounts[cat] = (catCounts[cat] || 0) + 1;
 
@@ -113,7 +112,7 @@ export default function DashboardOverview() {
             const dayName = daysOfWeek[date.getDay()];
             if (dayCounts[dayName]) {
               dayCounts[dayName].jobs++;
-              dayCounts[dayName].escrow += budget;
+              dayCounts[dayName].escrow += money.paid;
             }
           }
 
@@ -121,8 +120,8 @@ export default function DashboardOverview() {
             id: doc.id,
             title: data.title || "Untitled Task",
             category: cat,
-            locationName: data.locationName || "Nairobi",
-            budget,
+            locationName: data.neighborhood || "Nairobi",
+            budget: money.salary,
             createdAt: data.createdAt,
             status,
           });

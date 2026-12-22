@@ -51,6 +51,22 @@ service cloud.firestore {
         && math.abs(jobData.platformFeeKES - jobData.salaryKES * 0.15) < 0.01;
     }
 
+    function hasValidAlertSettings(user) {
+      return user.get('enableJobAlerts', true) is bool
+        && user.get('enableStatusAlerts', true) is bool
+        && user.get('preferredRadiusKm', 10) is number
+        && user.get('preferredRadiusKm', 10) > 0
+        && user.get('preferredRadiusKm', 10) <= 100;
+    }
+
+    // Employers choose whom to hire from these, so they must match the profile.
+    function matchesOwnProfile(application) {
+      let user = currentUser();
+      return application.get('isVerified', false) == user.get('isVerified', false)
+        && application.get('workerRating', 0) == user.get('averageRating', 0)
+        && application.get('totalJobsCompleted', 0) == user.get('totalJobsCompleted', 0);
+    }
+
     match /users/{userId} {
       // Profiles hold phone numbers, emails and home coordinates. Other users'
       // names and photos come from the getChatPartner function.
@@ -84,8 +100,11 @@ service cloud.firestore {
             'fcmToken',
             'fcmTokenUpdatedAt',
             'notificationSettings',
+            'enableJobAlerts',
+            'enableStatusAlerts',
+            'preferredRadiusKm',
             'updatedAt'
-          ]) ||
+          ]) && hasValidAlertSettings(request.resource.data) ||
           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'role',
             'updatedAt'
@@ -289,7 +308,8 @@ service cloud.firestore {
         && request.resource.data.status == 'pending'
         && job(request.resource.data.jobId).status == 'open'
         && job(request.resource.data.jobId).employerId != request.auth.uid
-        && request.resource.data.employerId == job(request.resource.data.jobId).employerId;
+        && request.resource.data.employerId == job(request.resource.data.jobId).employerId
+        && matchesOwnProfile(request.resource.data);
 
       allow list: if isAdmin() || (
         signedIn() && (
@@ -372,7 +392,8 @@ service cloud.firestore {
     }
 
     match /chats/{chatId} {
-      allow list: if isAdmin() || isChatParticipant(resource.data);
+      // The app lists chats by participantIds, so the rule has to check that field.
+      allow list: if isAdmin() || (signedIn() && request.auth.uid in resource.data.participantIds);
       allow get: if isAdmin() || (signedIn() && (resource == null || isChatParticipant(resource.data)));
 
       allow create: if signedIn()
@@ -381,6 +402,7 @@ service cloud.firestore {
           request.resource.data.employerId,
           request.resource.data.workerId
         ])
+        && request.resource.data.participantIds.size() == 2
         && job(request.resource.data.jobId).status in ['hired', 'completed']
         && job(request.resource.data.jobId).employerId == request.resource.data.employerId
         && job(request.resource.data.jobId).hiredWorkerId == request.resource.data.workerId;

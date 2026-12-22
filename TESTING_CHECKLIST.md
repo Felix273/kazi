@@ -12,8 +12,9 @@ You need two Android phones (one employer, one worker), two Kazi accounts, and a
 - [ ] `functions/.env.kazi-e81ea` exists, copied from `functions/.env.example`, with your new keys and `MPESA_MOCK=true`. Git ignores this file, so the keys stay on your computer.
 - [ ] Safaricom accepts the keys: `node functions/scripts/check-mpesa.js functions/.env.kazi-e81ea`. It never prints them and moves no money.
 - [ ] `android/local.properties` has your `MAPS_API_KEY`.
-- [ ] Automated tests pass: `npm --prefix functions test` and `flutter test`.
-- [ ] Deploy: `firebase deploy --only functions,firestore,storage`. The first deploy can fail while Google sets up permissions. If so, wait a few minutes and run it again.
+- [ ] Automated tests pass: `npm --prefix functions test`, `flutter test`, and `npm --prefix emulator-tests install` followed by `npm --prefix emulator-tests test` (needs Java 21).
+- [ ] Deploy: `firebase deploy --only functions,firestore,storage`. The first deploy can fail while Google sets up permissions. If so, wait a few minutes and run it again. If it asks to grant Storage a role for reading Firestore, answer yes: chat photos need it.
+- [ ] `functions/.env.kazi-e81ea` has your email settings (`SMTP_USER` and `SMTP_PASSWORD`, a Gmail app password). Without them no sign-in codes are sent.
 - [ ] Give your admin account access, then sign out and back in. This replaces any other custom claims on the account:
 
   ```bash
@@ -49,6 +50,11 @@ You need two Android phones (one employer, one worker), two Kazi accounts, and a
 | 2.12 | Worker: check out | Wallet shows KES 95 |
 | 2.13 | Worker: withdraw KES 50 | Wallet shows KES 45 |
 | 2.14 | Both: leave a rating | Ratings appear on the profiles |
+| 2.15 | Both: sign out, then sign in with email | The code arrives by email and signs you in |
+| 2.16 | Both: send a photo in the chat and open the chat list | The photo shows on both phones and the chat is listed |
+| 2.17 | Worker: change the notification settings, leave the page and come back | The changes are kept |
+| 2.18 | Worker: submit an ID. Admin: approve it in the dashboard | The worker's profile shows "Verified" |
+| 2.19 | Admin: open the dashboard's finance and neighborhood pages | The test job's amounts and neighborhood are shown |
 
 ## Part 3: M-Pesa sandbox
 

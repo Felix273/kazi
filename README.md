@@ -146,6 +146,8 @@ firebase use kazi-e81ea
 firebase deploy --only firestore:rules,firestore:indexes,storage,functions
 ```
 
+The Storage rules look up chats in Firestore, so the first deploy asks to grant Storage an extra role. Answer yes, or chat photos will be refused.
+
 The functions, the Firestore rules and the app must be upgraded together. Older app versions cannot post jobs or show chat names under the current rules, and the current app cannot post jobs under older rules because it stores the exact job location in `jobLocations`. If people already use an older version, prepare transitional rules that accept both before releasing.
 
 If existing jobs still contain `employerPhone`, remove it after the upgrade. The script only counts the affected jobs unless you pass `--apply`:
@@ -173,7 +175,11 @@ flutter test
 flutter build apk --debug
 npm --prefix functions run lint
 npm --prefix functions test
+npm --prefix emulator-tests install
+npm --prefix emulator-tests test
 ```
+
+`emulator-tests` runs the main workflows against the real rules and functions in the Firebase emulators. It needs Java 21 and never contacts a real project. The queries there copy the ones in `lib/`, so change both together.
 
 ## Production checklist
 

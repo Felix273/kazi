@@ -14,6 +14,20 @@ service firebase.storage {
       allow update, delete: if false;
     }
 
+    match /chat_attachments/{chatId}/{fileName} {
+      function isChatParticipant() {
+        let chat = firestore.get(/databases/(default)/documents/chats/$(chatId)).data;
+        return request.auth.uid in [chat.employerId, chat.workerId];
+      }
+
+      allow read: if signedIn() && isChatParticipant();
+      allow create: if signedIn()
+        && isChatParticipant()
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+      allow update, delete: if false;
+    }
+
     match /identity/{userId}/{fileName} {
       allow read: if signedIn() && (
         request.auth.uid == userId || request.auth.token.admin == true

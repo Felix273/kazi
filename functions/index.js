@@ -1596,8 +1596,20 @@ exports.reviewUserVerification = onCall(async ({ data, auth }) => {
   const userRef = db.collection('users').doc(userId);
   batch.update(userRef, {
     verificationStatus: newStatus,
+    // The Verified badge reads this field.
+    isVerified: Boolean(approved),
     updatedAt: FieldValue.serverTimestamp(),
   });
+
+  // Applications copy the badge when they are sent, so update the open ones too.
+  const pendingApplications = await db
+    .collection('applications')
+    .where('workerId', '==', userId)
+    .where('status', '==', 'pending')
+    .get();
+  for (const application of pendingApplications.docs.slice(0, 400)) {
+    batch.update(application.ref, { isVerified: Boolean(approved) });
+  }
 
   await batch.commit();
 

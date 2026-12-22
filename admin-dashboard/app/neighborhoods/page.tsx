@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { collection, onSnapshot } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import { isActiveJob, jobMoney } from "@/lib/jobMoney";
 import { MapPin, Navigation, AlertCircle } from "lucide-react";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from "recharts";
 
@@ -23,17 +24,18 @@ export default function NeighborhoodsPage() {
 
       snapshot.docs.forEach((doc) => {
         const d = doc.data();
-        const loc = d.locationName || "Unassigned";
+        const loc = d.neighborhood || "Unassigned";
         if (!counts[loc]) {
           counts[loc] = { active: 0, completed: 0, budgetSum: 0, count: 0 };
         }
-        if (d.status === "open" || d.status === "in_progress") {
+        if (isActiveJob(d)) {
           counts[loc].active++;
         } else if (d.status === "completed") {
           counts[loc].completed++;
         }
-        if (d.budget && typeof d.budget === "number") {
-          counts[loc].budgetSum += d.budget;
+        const { salary } = jobMoney(d);
+        if (salary > 0) {
+          counts[loc].budgetSum += salary;
           counts[loc].count++;
         }
       });

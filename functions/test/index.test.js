@@ -496,3 +496,21 @@ test('older jobs without a pin fall back to the centre and explain why', async (
   await assert.rejects(checkIn(pin), /has not added the exact location yet/);
   assert.equal((await checkIn(centre)).status, 'in_progress');
 });
+
+for (const approved of [true, false]) {
+  test(`an identity review sets the Verified badge to ${approved}`, async () => {
+    const reviewer = { auth: { uid: 'admin1', token: { admin: true } } };
+    store.set('users/worker1', { verificationStatus: 'pending', isVerified: !approved });
+    store.set('applications/job2_worker1', { workerId: 'worker1', status: 'declined' });
+
+    await call(kazi.reviewUserVerification, { userId: 'worker1', approved }, reviewer);
+
+    const user = store.get('users/worker1');
+    assert.equal(user.isVerified, approved);
+    assert.equal(user.verificationStatus, approved ? 'verified' : 'rejected');
+    // The employer sees the badge copied onto the application.
+    assert.equal(store.get('applications/job1_worker1').isVerified, approved);
+    assert.equal(store.get('applications/job1_worker2').isVerified, undefined);
+    assert.equal(store.get('applications/job2_worker1').isVerified, undefined);
+  });
+}
