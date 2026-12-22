@@ -283,10 +283,7 @@ class _ViewApplicantsScreenState extends State<ViewApplicantsScreen> {
 
     if (!mounted) return;
 
-    final phone =
-        employerDocument.data()?['phone'] as String? ??
-        job['employerPhone'] as String? ??
-        '';
+    final phone = employerDocument.data()?['phone'] as String? ?? '';
 
     if (phone.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(

@@ -16,7 +16,6 @@ class JobModel {
   final bool isUrgent;
   final String employerId;
   final String employerName;
-  final String employerPhone;
   final GeoPoint location;
   final String neighborhood;
   final String geohash;
@@ -45,7 +44,6 @@ class JobModel {
     required this.isUrgent,
     required this.employerId,
     required this.employerName,
-    required this.employerPhone,
     required this.location,
     required this.neighborhood,
     required this.geohash,
@@ -80,7 +78,6 @@ class JobModel {
       isUrgent: map['isUrgent'] as bool? ?? false,
       employerId: map['employerId'] as String? ?? '',
       employerName: map['employerName'] as String? ?? 'Employer',
-      employerPhone: map['employerPhone'] as String? ?? '',
       location: map['location'] as GeoPoint? ?? const GeoPoint(0, 0),
       neighborhood: map['neighborhood'] as String? ?? 'Unknown',
       geohash: map['geohash'] as String? ?? '',
@@ -114,7 +111,6 @@ class JobModel {
       'isUrgent': isUrgent,
       'employerId': employerId,
       'employerName': employerName,
-      'employerPhone': employerPhone,
       'location': location,
       'neighborhood': neighborhood,
       'geohash': geohash,
@@ -143,7 +139,6 @@ class JobModel {
     bool? isUrgent,
     String? employerId,
     String? employerName,
-    String? employerPhone,
     GeoPoint? location,
     String? neighborhood,
     String? geohash,
@@ -172,7 +167,6 @@ class JobModel {
       isUrgent: isUrgent ?? this.isUrgent,
       employerId: employerId ?? this.employerId,
       employerName: employerName ?? this.employerName,
-      employerPhone: employerPhone ?? this.employerPhone,
       location: location ?? this.location,
       neighborhood: neighborhood ?? this.neighborhood,
       geohash: geohash ?? this.geohash,

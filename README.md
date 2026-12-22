@@ -146,6 +146,15 @@ firebase use kazi-e81ea
 firebase deploy --only firestore:rules,firestore:indexes,storage,functions
 ```
 
+When upgrading a project whose jobs still contain `employerPhone`, deploy the functions first, then release the app, then deploy the Firestore rules (older app versions cannot post jobs or show chat names under the new rules). Finally, remove the old phone numbers. The script only counts them unless you pass `--apply`:
+
+```bash
+cd functions
+gcloud auth application-default login
+GOOGLE_CLOUD_PROJECT=kazi-e81ea node scripts/remove-job-phones.js
+GOOGLE_CLOUD_PROJECT=kazi-e81ea node scripts/remove-job-phones.js --apply
+```
+
 For local backend development:
 
 ```bash

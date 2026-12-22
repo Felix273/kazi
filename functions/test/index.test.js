@@ -441,3 +441,19 @@ test('boosts activate only after payment', async () => {
   assert.equal(job().isBoosted, true);
   assert.equal(tx(transactionId).status, 'completed');
 });
+
+test('getChatPartner shares only a name and photo, and only within the chat', async () => {
+  store.set('chats/c1', { employerId: 'employer1', workerId: 'worker1' });
+  store.set('users/worker1', {
+    name: 'Achieng', photoUrl: 'photo', phone: '0712', email: 'a@b.c', lat: 1, lng: 2,
+  });
+  store.set('users/employer1', { name: 'Shop' });
+  const as = (uid, chatId = 'c1') =>
+    kazi.getChatPartner.run({ chatId }, { auth: { uid, token: {} } });
+
+  assert.deepEqual(await as('employer1'), { name: 'Achieng', photoUrl: 'photo' });
+  assert.deepEqual(await as('worker1'), { name: 'Shop', photoUrl: '' });
+  await assert.rejects(as('stranger'), { code: 'permission-denied' });
+  await assert.rejects(as('employer1', 'missing'), { code: 'permission-denied' });
+  await assert.rejects(kazi.getChatPartner.run({ chatId: 'c1' }, {}), { code: 'unauthenticated' });
+});

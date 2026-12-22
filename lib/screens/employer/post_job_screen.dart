@@ -330,7 +330,6 @@ class _PostJobScreenState extends State<PostJobScreen> {
         'geohash': JobService.generateGeohash(_selectedLat!, _selectedLng!),
         'employerId': user.uid,
         'employerName': employerName,
-        'employerPhone': normalizedPhone,
         'status': 'open',
         'paymentStatus': 'not_started',
         'applicantCount': 0,

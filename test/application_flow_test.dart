@@ -68,7 +68,6 @@ void main() {
         isUrgent: true,
         employerId: 'employer_emp01',
         employerName: 'Supermarket Ltd',
-        employerPhone: '254711223344',
         location: const GeoPoint(-1.286389, 36.817223),
         neighborhood: 'CBD',
         geohash: 'kzf0',

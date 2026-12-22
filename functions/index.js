@@ -1547,6 +1547,21 @@ exports.notifyChatRecipient = functions
     return null;
   });
 
+exports.getChatPartner = callable.onCall(async (data, context) => {
+  const userId = requireAuth(context);
+  const chatId = data?.chatId;
+  if (typeof chatId !== 'string' || !chatId || chatId.includes('/')) {
+    throw new functions.https.HttpsError('invalid-argument', 'chatId is required.');
+  }
+  const chat = (await db.collection('chats').doc(chatId).get()).data();
+  if (!chat || ![chat.employerId, chat.workerId].includes(userId)) {
+    throw new functions.https.HttpsError('permission-denied', 'Not a chat participant.');
+  }
+  const partnerId = userId === chat.employerId ? chat.workerId : chat.employerId;
+  const partner = (await db.collection('users').doc(partnerId).get()).data() || {};
+  return { name: partner.name || 'Kazi user', photoUrl: partner.photoUrl || '' };
+});
+
 exports.reviewUserVerification = callable.onCall(async (data, context) => {
   requireAuth(context);
   if (context.auth.token.admin !== true) {
