@@ -4,7 +4,7 @@ import React, { useEffect, useState } from "react";
 import { collection, onSnapshot } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { jobMoney } from "@/lib/jobMoney";
-import { DollarSign, Wallet, ArrowDownRight, TrendingUp, ShieldCheck, CheckCircle2 } from "lucide-react";
+import { DollarSign, Wallet, ArrowDownRight, TrendingUp } from "lucide-react";
 import { XAxis, YAxis, Tooltip, ResponsiveContainer, BarChart, Bar } from "recharts";
 
 interface FinancialSummary {
@@ -149,8 +149,8 @@ export default function FinancePage() {
       </div>
 
       {/* Revenue Growth Trend Chart */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 bg-white p-6 rounded-2xl border border-slate-200/80 shadow-sm shadow-slate-100 space-y-4">
+      <div>
+        <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-sm shadow-slate-100 space-y-4">
           <div className="flex items-center justify-between border-b border-slate-100 pb-4">
             <div>
               <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
@@ -179,36 +179,6 @@ export default function FinancePage() {
                 <Bar dataKey="commission" fill="#059669" radius={[6, 6, 0, 0]} name="Platform fee" />
               </BarChart>
             </ResponsiveContainer>
-          </div>
-        </div>
-
-        {/* M-Pesa B2C Health Status */}
-        <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-sm shadow-slate-100 space-y-4 flex flex-col justify-between">
-          <div className="border-b border-slate-100 pb-4">
-            <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-blue-600" /> M-Pesa Gateway Integrity
-            </h3>
-            <p className="text-xs text-slate-500">Safaricom Daraja API connectivity</p>
-          </div>
-
-          <div className="space-y-3">
-            <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200/60 flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-700">STK Push Response Latency</span>
-              <span className="text-xs font-bold font-mono text-emerald-700">140ms</span>
-            </div>
-            <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200/60 flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-700">B2C Payout Success Rate</span>
-              <span className="text-xs font-bold font-mono text-emerald-700">99.8%</span>
-            </div>
-            <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200/60 flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-700">Escrow Timeout Expiry</span>
-              <span className="text-xs font-bold font-mono text-blue-700">24 Hours</span>
-            </div>
-          </div>
-
-          <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs font-bold flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            <span>M-Pesa Payment Engine Active</span>
           </div>
         </div>
       </div>
