@@ -1,227 +1,178 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { collection, onSnapshot } from "firebase/firestore";
+import React, { useMemo, useState } from "react";
+import { collection, limit, orderBy, query, where } from "firebase/firestore";
+import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { db } from "@/lib/firebase";
-import { DollarSign, Wallet, ArrowDownRight, TrendingUp, ShieldCheck, CheckCircle2 } from "lucide-react";
-import { XAxis, YAxis, Tooltip, ResponsiveContainer, BarChart, Bar } from "recharts";
+import { downloadCsv, isDemo, kes, sum, toDate } from "@/lib/format";
+import { Row, useRows } from "@/lib/useRows";
+import { useQueues } from "@/context/QueueContext";
+import { Card, ErrorNote, ExportButton, Facts, PageHeader, Stat, Tabs } from "@/components/ui";
 
-interface FinancialSummary {
-  totalEscrowHeld: number;
-  totalCommission: number;
-  totalPayouts: number;
-  activeTransactions: number;
-}
+const DAY_MS = 24 * 60 * 60 * 1000;
+const MAX_ROWS = 5000;
+const real = (rows: Row[]) => rows.filter((row) => !isDemo(row));
 
-interface MonthlyHistoryItem {
-  month: string;
-  escrow: number;
-  commission: number;
-}
+const count = (rows: Row[], noun: string) => `${rows.length} ${noun}${rows.length === 1 ? "" : "s"}`;
+
+/** Kazi keeps what the employer paid minus what the worker earned. */
+const jobFee = (payment: Row) => (payment.amount || 0) - Math.min(payment.workerEarns || 0, payment.amount || 0);
 
 export default function FinancePage() {
-  const [summary, setSummary] = useState<FinancialSummary>({
-    totalEscrowHeld: 0,
-    totalCommission: 0,
-    totalPayouts: 0,
-    activeTransactions: 0,
-  });
+  const { withdrawals } = useQueues();
+  const [days, setDays] = useState<"7" | "30" | "90" | "365">("30");
+  const since = useMemo(() => new Date(Date.now() - (Number(days) - 1) * DAY_MS), [days]);
+  const held = useRows("finance:held", () =>
+    query(collection(db, "transactions"), where("status", "in", ["escrowed", "frozen"]))
+  );
+  const wallets = useRows("finance:wallets", () => query(collection(db, "wallets"), where("balanceKES", ">", 0)));
+  const period = useRows(`finance:${days}`, () =>
+    query(collection(db, "transactions"), where("createdAt", ">=", since), orderBy("createdAt", "desc"), limit(MAX_ROWS))
+  );
 
-  const [monthlyTrend, setMonthlyTrend] = useState<MonthlyHistoryItem[]>([]);
+  const jobsHeld = sum(real(held.rows), (row) => row.amount);
+  const inWallets = sum(wallets.rows, (row) => row.balanceKES);
+  const leaving = sum(real(withdrawals.rows), (row) => row.amount);
+  const owedLoading = held.loading || wallets.loading || withdrawals.loading;
+  const owedError = held.error || wallets.error || withdrawals.error;
 
-  useEffect(() => {
-    const unsub = onSnapshot(collection(db, "jobs"), (snapshot) => {
-      let totalBudget = 0;
-      let count = 0;
-      const monthMap: Record<string, number> = {
-        Jan: 0, Feb: 0, Mar: 0, Apr: 0, May: 0, Jun: 0,
-        Jul: 0, Aug: 0, Sep: 0, Oct: 0, Nov: 0, Dec: 0,
-      };
+  const rows = real(period.rows);
+  const jobPayments = rows.filter((row) => row.type === "job_payment");
+  const released = jobPayments.filter((row) => row.status === "released");
+  const boosts = rows.filter((row) => row.type === "boost" && row.status === "completed");
+  const paidIn = jobPayments.filter((row) =>
+    ["escrowed", "frozen", "released", "refunded"].includes(row.status)
+  );
+  const refunded = rows.filter((row) => row.status === "refunded");
+  const paidOut = rows.filter((row) => row.type === "withdrawal" && row.status === "completed");
+  const fees = sum(released, jobFee);
+  const boostIncome = sum(boosts, (row) => row.amount);
 
-      const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-      snapshot.docs.forEach((doc) => {
-        const data = doc.data();
-        const budget = typeof data.budget === "number" ? data.budget : 0;
-        if (budget > 0) {
-          totalBudget += budget;
-          count++;
-        }
-
-        if (data.createdAt) {
-          const date = data.createdAt.toDate ? data.createdAt.toDate() : new Date(data.createdAt);
-          const mName = monthNames[date.getMonth()];
-          if (mName) {
-            monthMap[mName] += budget;
-          }
-        }
-      });
-
-      const comm = totalBudget * 0.15;
-      const payouts = totalBudget - comm;
-
-      setSummary({
-        totalEscrowHeld: totalBudget,
-        totalCommission: comm,
-        totalPayouts: payouts,
-        activeTransactions: count,
-      });
-
-      // Filter non-zero or active months for chart
-      const activeMonths = monthNames.map((m) => ({
-        month: m,
-        escrow: monthMap[m],
-        commission: monthMap[m] * 0.15,
-      }));
-
-      setMonthlyTrend(activeMonths);
+  const byMonth = Number(days) > 90;
+  const label = (date: Date) =>
+    date.toLocaleDateString("en-KE", {
+      timeZone: "Africa/Nairobi",
+      ...(byMonth ? { month: "short", year: "2-digit" } : { day: "numeric", month: "short" }),
     });
-
-    return () => unsub();
-  }, []);
+  const buckets: { label: string; fees: number; boosts: number }[] = [];
+  for (let index = 0; index < Number(days); index++) {
+    const name = label(new Date(since.getTime() + index * DAY_MS));
+    if (buckets[buckets.length - 1]?.label !== name) buckets.push({ label: name, fees: 0, boosts: 0 });
+  }
+  const add = (row: Row, key: "fees" | "boosts", value: number) => {
+    const date = toDate(row.createdAt);
+    const bucket = date && buckets.find((item) => item.label === label(date));
+    if (bucket) bucket[key] += value;
+  };
+  released.forEach((row) => add(row, "fees", jobFee(row)));
+  boosts.forEach((row) => add(row, "boosts", row.amount));
+  const show = (value: number) => (period.loading ? "…" : period.error ? "—" : kes(value));
+  const showOwed = (value: number) => (owedLoading ? "…" : owedError ? "—" : kes(value));
 
   return (
-    <div className="space-y-8">
-      {/* Header Banner */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200/80 pb-6">
-        <div>
-          <div className="flex items-center gap-2 mb-1">
-            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold tracking-wider uppercase bg-emerald-100 text-emerald-800 border border-emerald-200">
-              M-Pesa Escrow & Revenue Ledger
-            </span>
-            <span className="text-xs text-slate-500 font-mono">100% Real Firestore Data</span>
-          </div>
-          <h1 className="text-3xl font-black text-slate-900 tracking-tight">Financial & Escrow Analytics</h1>
-          <p className="text-slate-500 text-xs mt-1">
-            Audit platform commission fees, worker payout disbursements & M-Pesa transaction velocity
-          </p>
-        </div>
+    <>
+      <PageHeader title="Finance" description="Calculated from recorded payments. Demo payments are left out.">
+        <ExportButton
+          disabled={period.loading || Boolean(period.error)}
+          onClick={() =>
+            downloadCsv(
+              `income-${days}-days`,
+              [byMonth ? "Month" : "Day", "Job fees KES", "Boosts KES", "Total KES"],
+              buckets.map((item) => [item.label, item.fees, item.boosts, item.fees + item.boosts])
+            )
+          }
+        />
+      </PageHeader>
+
+      {owedError && <ErrorNote>{owedError}</ErrorNote>}
+      <Card
+        title={`Other people's money Kazi holds: ${showOwed(jobsHeld + inWallets + leaving)}`}
+        description="Your M-Pesa balance should be at least this much. If it is lower, find out why before paying anyone."
+      >
+        <Facts
+          items={[
+            ["Held for jobs", showOwed(jobsHeld)],
+            ["In wallets", showOwed(inWallets)],
+            ["Withdrawals being sent", showOwed(leaving)],
+          ]}
+        />
+        <p className="mt-4 text-sm text-slate-600">
+          Wallets hold what workers earned and what employers were refunded. They include anything added while testing in demo mode, because a balance does not record where it came
+          from. Clear test wallets before launch.
+        </p>
+      </Card>
+
+      <div className="pt-2">
+        <Tabs
+          label="Period"
+          value={days}
+          onChange={setDays}
+          options={[
+            { value: "7", label: "7 days" },
+            { value: "30", label: "30 days" },
+            { value: "90", label: "90 days" },
+            { value: "365", label: "12 months" },
+          ]}
+        />
       </div>
-
-      {/* Top Professional White Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-        {/* Total Escrow Held */}
-        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm shadow-slate-100 space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Total Escrow Volume</span>
-            <div className="p-2 bg-blue-50 text-blue-700 rounded-xl border border-blue-100">
-              <Wallet className="w-4 h-4" />
-            </div>
-          </div>
-          <div className="flex items-baseline justify-between">
-            <span className="text-2xl font-black text-slate-900 font-mono">
-              KES {summary.totalEscrowHeld.toLocaleString()}
-            </span>
-            <span className="text-xs font-bold text-blue-700 bg-blue-50 px-2.5 py-0.5 rounded-full border border-blue-200">
-              M-Pesa Locked
-            </span>
-          </div>
-          <p className="text-[11px] text-slate-500">Gross transaction volume across active jobs</p>
-        </div>
-
-        {/* Commission Collected */}
-        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm shadow-slate-100 space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Platform Revenue (15%)</span>
-            <div className="p-2 bg-emerald-50 text-emerald-700 rounded-xl border border-emerald-100">
-              <DollarSign className="w-4 h-4" />
-            </div>
-          </div>
-          <div className="flex items-baseline justify-between">
-            <span className="text-2xl font-black text-emerald-700 font-mono">
-              KES {summary.totalCommission.toLocaleString()}
-            </span>
-            <span className="text-xs font-bold text-emerald-800 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200">
-              Net Platform Fee
-            </span>
-          </div>
-          <p className="text-[11px] text-slate-500">15% commission retained on job completion</p>
-        </div>
-
-        {/* Worker Payout Balance */}
-        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm shadow-slate-100 space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Worker Net Payouts (85%)</span>
-            <div className="p-2 bg-purple-50 text-purple-700 rounded-xl border border-purple-100">
-              <ArrowDownRight className="w-4 h-4" />
-            </div>
-          </div>
-          <div className="flex items-baseline justify-between">
-            <span className="text-2xl font-black text-slate-900 font-mono">
-              KES {summary.totalPayouts.toLocaleString()}
-            </span>
-            <span className="text-xs font-bold text-purple-800 bg-purple-50 px-2.5 py-0.5 rounded-full border border-purple-200">
-              B2C Disbursed
-            </span>
-          </div>
-          <p className="text-[11px] text-slate-500">Net payout sent to workers via M-Pesa B2C</p>
-        </div>
+      {period.error && <ErrorNote>{period.error}</ErrorNote>}
+      {period.rows.length === MAX_ROWS && (
+        <ErrorNote>
+          This period has more than {MAX_ROWS.toLocaleString()} payments, so the figures below are too low. Choose a
+          shorter period.
+        </ErrorNote>
+      )}
+      <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <Stat label="Kazi's income" value={show(fees + boostIncome)} note={`Job fees ${show(fees)}, boosts ${show(boostIncome)}`} />
+        <Stat label="Employers paid for jobs" value={show(sum(paidIn, (row) => row.amount))} note={count(paidIn, "payment")} />
+        <Stat label="Withdrawn to M-Pesa" value={show(sum(paidOut, (row) => row.amount))} note={count(paidOut, "withdrawal")} />
+        <Stat label="Refunded to wallets" value={show(sum(refunded, (row) => row.refundedAmount))} note={count(refunded, "refund")} />
+        <Stat
+          label="Average job payment"
+          value={paidIn.length ? show(Math.round(sum(paidIn, (row) => row.amount) / paidIn.length)) : "—"}
+        />
       </div>
-
-      {/* Revenue Growth Trend Chart */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 bg-white p-6 rounded-2xl border border-slate-200/80 shadow-sm shadow-slate-100 space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-4">
-            <div>
-              <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
-                <TrendingUp className="w-4 h-4 text-emerald-600" /> Monthly Gross Escrow vs Net Platform Revenue
-              </h3>
-              <p className="text-xs text-slate-500">Calculated directly from real database job budgets</p>
-            </div>
-          </div>
-
-          <div className="h-72 w-full pt-2">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={monthlyTrend}>
-                <XAxis dataKey="month" stroke="#94a3b8" fontSize={11} tickLine={false} axisLine={false} />
-                <YAxis stroke="#94a3b8" fontSize={11} tickLine={false} axisLine={false} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: "#ffffff",
-                    borderColor: "#e2e8f0",
-                    borderRadius: "10px",
-                    color: "#0f172a",
-                    fontSize: "12px",
-                    fontWeight: "600",
-                  }}
-                />
-                <Bar dataKey="escrow" fill="#2563eb" radius={[6, 6, 0, 0]} name="Gross Escrow" />
-                <Bar dataKey="commission" fill="#059669" radius={[6, 6, 0, 0]} name="15% Commission" />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
+      <Card
+        title="Kazi's income"
+        description="By the date the employer paid. Job fees count once the worker has been paid. M-Pesa charges are not deducted."
+      >
+        <div className="h-72">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={buckets} margin={{ left: 0, right: 4, top: 8 }}>
+              <CartesianGrid vertical={false} stroke="#e2e8f0" />
+              <XAxis dataKey="label" tick={{ fill: "#475569", fontSize: 12 }} tickLine={false} axisLine={false} minTickGap={20} />
+              <YAxis tick={{ fill: "#475569", fontSize: 12 }} tickLine={false} axisLine={false} width={56} />
+              <Tooltip cursor={{ fill: "#f1f5f9" }} formatter={(value) => kes(Number(value))} />
+              <Legend formatter={(value) => <span className="text-slate-700 text-sm">{value}</span>} />
+              <Bar dataKey="fees" name="Job fees" stackId="income" fill="#059669" stroke="#fff" strokeWidth={1} maxBarSize={24} />
+              <Bar dataKey="boosts" name="Boosts" stackId="income" fill="#2563eb" stroke="#fff" strokeWidth={1} maxBarSize={24} />
+            </BarChart>
+          </ResponsiveContainer>
         </div>
-
-        {/* M-Pesa B2C Health Status */}
-        <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-sm shadow-slate-100 space-y-4 flex flex-col justify-between">
-          <div className="border-b border-slate-100 pb-4">
-            <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-blue-600" /> M-Pesa Gateway Integrity
-            </h3>
-            <p className="text-xs text-slate-500">Safaricom Daraja API connectivity</p>
-          </div>
-
-          <div className="space-y-3">
-            <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200/60 flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-700">STK Push Response Latency</span>
-              <span className="text-xs font-bold font-mono text-emerald-700">140ms</span>
-            </div>
-            <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200/60 flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-700">B2C Payout Success Rate</span>
-              <span className="text-xs font-bold font-mono text-emerald-700">99.8%</span>
-            </div>
-            <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200/60 flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-700">Escrow Timeout Expiry</span>
-              <span className="text-xs font-bold font-mono text-blue-700">24 Hours</span>
-            </div>
-          </div>
-
-          <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs font-bold flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            <span>M-Pesa Payment Engine Active</span>
-          </div>
-        </div>
-      </div>
-    </div>
+        <details className="mt-3 text-sm">
+          <summary className="cursor-pointer text-emerald-800">Show as a table</summary>
+          <table className="mt-2 w-full max-w-md text-left tabular-nums">
+            <thead>
+              <tr className="text-slate-600">
+                <th className="py-1 font-medium">{byMonth ? "Month" : "Day"}</th>
+                <th className="py-1 font-medium text-right">Job fees</th>
+                <th className="py-1 font-medium text-right">Boosts</th>
+              </tr>
+            </thead>
+            <tbody>
+              {buckets
+                .filter((item) => item.fees || item.boosts)
+                .map((item) => (
+                  <tr key={item.label}>
+                    <td className="py-1">{item.label}</td>
+                    <td className="py-1 text-right">{kes(item.fees)}</td>
+                    <td className="py-1 text-right">{kes(item.boosts)}</td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </details>
+      </Card>
+    </>
   );
 }

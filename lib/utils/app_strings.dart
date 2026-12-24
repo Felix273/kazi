@@ -39,8 +39,9 @@ class AppStrings {
   static const String settingsDangerZone = 'Danger Zone';
   static const String settingsDeleteAccount = 'Delete Account';
   static const String settingsDeleteAccountDesc =
-      'This will permanently delete your account, profile, and associated '
-      'data. This action cannot be undone.';
+      'This will permanently delete your account, profile and ID documents, and '
+      'any wallet balance under KES 50. Kazi keeps payment records. This '
+      'action cannot be undone.';
   static const String settingsLogout = 'Log Out';
   static const String settingsLogoutConfirm =
       'Are you sure you want to log out?';

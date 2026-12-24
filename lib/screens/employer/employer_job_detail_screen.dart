@@ -1,12 +1,17 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
 import '../../models/job_model.dart';
 import '../../services/chat_service.dart';
+import '../../services/job_exit_service.dart';
+import '../../services/job_location_service.dart';
 import '../../services/job_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/widget_builder.dart';
+import '../../widgets/job_exit_actions.dart';
+import 'job_pin_screen.dart';
 
 class EmployerJobDetailScreen extends StatelessWidget {
   const EmployerJobDetailScreen({super.key, required this.jobId});
@@ -207,6 +212,22 @@ class EmployerJobDetailScreen extends StatelessWidget {
                   ),
                 ),
               ),
+              if (const {
+                'open',
+                'payment_pending',
+                'hired',
+              }.contains(job.status))
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      AppSpacing.lg,
+                      AppSpacing.md,
+                      AppSpacing.lg,
+                      0,
+                    ),
+                    child: _ExactLocationCard(job: job),
+                  ),
+                ),
               if (job.requirements.isNotEmpty)
                 SliverToBoxAdapter(
                   child: Padding(
@@ -267,9 +288,44 @@ class EmployerJobDetailScreen extends StatelessWidget {
                       AppSpacing.lg,
                       0,
                     ),
-                    child: _HiredWorkerCard(
-                      workerName: job.hiredWorkerName ?? 'Hired worker',
-                      onOpenChat: () => _openChat(context, job),
+                    child: Column(
+                      children: [
+                        _HiredWorkerCard(
+                          workerName: job.hiredWorkerName ?? 'Hired worker',
+                          onOpenChat: () => _openChat(context, job),
+                        ),
+                        const SizedBox(height: AppSpacing.md),
+                        HiredJobExitButton(
+                          role: JobExitRole.employer,
+                          jobStatus: job.status,
+                          workStatus: job.workStatus,
+                          disputeStatus: job.disputeStatus,
+                          paymentStatus: job.paymentStatus,
+                          onConfirmed: () =>
+                              JobExitService.cancelHiredJob(job.id),
+                        ),
+                        if (job.disputeStatus != 'open')
+                          ReportProblemButton(
+                            jobId: job.id,
+                            applicationId: '${job.id}_${job.hiredWorkerId}',
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              if (job.status == 'cancelled' && job.paymentStatus == 'refunded')
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      AppSpacing.lg,
+                      AppSpacing.md,
+                      AppSpacing.lg,
+                      0,
+                    ),
+                    child: JobRefundNote(
+                      jobStatus: job.status,
+                      paymentStatus: job.paymentStatus,
+                      refundedAmountKES: job.refundedAmountKES,
                     ),
                   ),
                 ),
@@ -690,6 +746,70 @@ class _JobContentCard extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _ExactLocationCard extends StatelessWidget {
+  const _ExactLocationCard({required this.job});
+
+  final JobModel job;
+
+  Future<void> _placePin(BuildContext context, GeoPoint? pin) async {
+    final chosen = await JobPinScreen.open(
+      context,
+      neighborhoodCentre: job.location,
+      pin: pin,
+    );
+    if (chosen == null) return;
+
+    String message;
+    try {
+      await JobLocationService.save(job.id, chosen);
+      message = 'Exact location saved.';
+    } on FirebaseException catch (error) {
+      message = error.code == 'permission-denied'
+          ? 'The location cannot be changed after the worker has checked in.'
+          : 'The location could not be saved. Please try again.';
+    }
+
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<GeoPoint?>(
+      stream: JobLocationService.watch(job.id),
+      builder: (context, snapshot) {
+        final pin = snapshot.data;
+        final isLoading = snapshot.connectionState == ConnectionState.waiting;
+
+        return _JobContentCard(
+          icon: Icons.push_pin_outlined,
+          title: 'Exact location',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                pin != null || isLoading
+                    ? 'Only you, the worker you hire and Kazi support can see the pin. The worker must be there to check in.'
+                    : 'Add the exact place so your worker can find it and check in. Only you, the worker you hire and Kazi support can see it.',
+              ),
+              const SizedBox(height: AppSpacing.md),
+              OutlinedButton.icon(
+                onPressed: isLoading ? null : () => _placePin(context, pin),
+                icon: const Icon(Icons.map_outlined),
+                label: Text(
+                  pin == null ? 'Add exact location' : 'View or change pin',
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

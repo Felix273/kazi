@@ -1,57 +1,43 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useState } from "react";
-import { User, onAuthStateChanged } from "firebase/auth";
-import { doc, getDoc } from "firebase/firestore";
-import { auth, db } from "@/lib/firebase";
+import { User, onIdTokenChanged } from "firebase/auth";
+import { auth } from "@/lib/firebase";
 
 interface AuthContextType {
   user: User | null;
   isAdmin: boolean;
+  /** Whether this session also passed two-step sign-in. */
+  hasSecondStep: boolean;
   loading: boolean;
 }
 
-const AuthContext = createContext<AuthContextType>({
-  user: null,
-  isAdmin: false,
-  loading: true,
-});
+const nobody = { user: null, isAdmin: false, hasSecondStep: false };
+const AuthContext = createContext<AuthContextType>({ ...nobody, loading: true });
 
 export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
-  const [user, setUser] = useState<User | null>(null);
-  const [isAdmin, setIsAdmin] = useState<boolean>(false);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [state, setState] = useState<AuthContextType>({ ...nobody, loading: true });
 
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
-      setUser(currentUser);
-      if (currentUser) {
+  useEffect(
+    () =>
+      // Also runs when someone finishes setting up their second step.
+      onIdTokenChanged(auth, async (user) => {
+        let isAdmin = false;
+        let hasSecondStep = false;
         try {
-          const idTokenResult = await currentUser.getIdTokenResult();
-          const hasAdminClaim = !!idTokenResult.claims.admin;
-          if (hasAdminClaim) {
-            setIsAdmin(true);
-          } else {
-            const userDoc = await getDoc(doc(db, "users", currentUser.uid));
-            setIsAdmin(userDoc.data()?.role === "admin");
-          }
+          // The database and functions check these same two things.
+          const token = await user?.getIdTokenResult();
+          isAdmin = token?.claims.admin === true;
+          hasSecondStep = Boolean(token?.signInSecondFactor);
         } catch {
-          setIsAdmin(false);
+          // Offline or expired: treat as signed in without access.
         }
-      } else {
-        setIsAdmin(false);
-      }
-      setLoading(false);
-    });
-
-    return () => unsubscribe();
-  }, []);
-
-  return (
-    <AuthContext.Provider value={{ user, isAdmin, loading }}>
-      {children}
-    </AuthContext.Provider>
+        setState({ user, isAdmin, hasSecondStep, loading: false });
+      }),
+    []
   );
+
+  return <AuthContext.Provider value={state}>{children}</AuthContext.Provider>;
 };
 
 export const useAuth = () => useContext(AuthContext);

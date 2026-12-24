@@ -1,5 +1,6 @@
 {
   "projects": {
-    "default": "kazi-e81ea"
+    "default": "kazi-e81ea",
+    "staging": "kazi-staging"
   }
 }

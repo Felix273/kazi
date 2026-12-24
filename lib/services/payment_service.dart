@@ -27,23 +27,34 @@ class PaymentService {
     }
   }
 
-  static Future<Map<String, dynamic>> mockHireApplicant({
-    required String jobId,
-    required String applicationId,
-    required String workerId,
-    required String phone,
+  /// Asks the server to confirm a hire payment with M-Pesa and returns the
+  /// payment's current status.
+  static Future<String> checkHirePayment(String transactionId) async {
+    final result = await _functions.httpsCallable('checkHirePayment').call({
+      'transactionId': transactionId,
+    });
+    return (result.data as Map)['status'] as String? ?? 'pending';
+  }
+
+  /// Waits for the employer to approve the M-Pesa prompt. Returns the final
+  /// status, or `pending` when M-Pesa has not answered within [timeout].
+  static Future<String> waitForHirePayment(
+    String transactionId, {
+    Future<String> Function(String transactionId) check = checkHirePayment,
+    Duration interval = const Duration(seconds: 8),
+    Duration timeout = const Duration(minutes: 2),
   }) async {
-    try {
-      final result = await _functions.httpsCallable('mockHireApplicant').call({
-        'jobId': jobId,
-        'applicationId': applicationId,
-        'workerId': workerId,
-        'phone': phone,
-      });
-      return Map<String, dynamic>.from(result.data as Map);
-    } on FirebaseFunctionsException catch (error) {
-      throw StateError(error.message ?? 'Demo payment failed.');
+    final stopwatch = Stopwatch()..start();
+    while (stopwatch.elapsed < timeout) {
+      await Future<void>.delayed(interval);
+      try {
+        final status = await check(transactionId);
+        if (status != 'pending') return status;
+      } catch (_) {
+        // A dropped connection says nothing about the payment, so keep waiting.
+      }
     }
+    return 'pending';
   }
 
   static Future<Map<String, dynamic>> initiateB2CPayout({

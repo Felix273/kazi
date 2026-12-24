@@ -1,3 +1,4 @@
+import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kazi/services/pricing_calculator_service.dart';
 
@@ -99,6 +100,25 @@ void main() {
       expect(eval.status, WageStatus.aboveMarket);
       expect(eval.effectiveHourlyRatePerWorker, 400.0);
       expect(eval.label, 'Competitive Rate');
+    });
+
+    test('published rates replace the built-in ones, bad data does not', () async {
+      final firestore = FakeFirebaseFirestore();
+      final settings = firestore.collection('settings').doc('category_rates');
+      await settings.set({
+        'rates': [
+          {'category': 'Cleaning', 'baseHourlyRate': 320},
+          {'category': 'Plumbing', 'baseHourlyRate': 0},
+          'broken',
+        ],
+      });
+      await PricingCalculatorService.loadPublishedRates(firestore);
+      expect(PricingCalculatorService.getBaseHourlyRate('Cleaning'), 320.0);
+      expect(PricingCalculatorService.getBaseHourlyRate('Plumbing'), 500.0);
+
+      await settings.delete();
+      await PricingCalculatorService.loadPublishedRates(firestore);
+      expect(PricingCalculatorService.getBaseHourlyRate('Cleaning'), 250.0);
     });
   });
 }

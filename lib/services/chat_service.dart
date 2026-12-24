@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 
@@ -8,6 +9,32 @@ import '../models/chat_model.dart';
 class ChatService {
   static final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   static final FirebaseStorage _storage = FirebaseStorage.instance;
+  static final FirebaseFunctions _functions = FirebaseFunctions.instanceFor(
+    region: 'africa-south1',
+  );
+  static final Map<String, ({String name, String photoUrl})> _partners = {};
+
+  /// The other participant's name and photo. Their profile itself is private.
+  static Future<({String name, String photoUrl})> getChatPartner(
+    String chatId,
+  ) async {
+    final key = '${FirebaseAuth.instance.currentUser?.uid}/$chatId';
+    final cached = _partners[key];
+    if (cached != null) return cached;
+    try {
+      final result = await _functions.httpsCallable('getChatPartner').call({
+        'chatId': chatId,
+      });
+      final data = result.data as Map;
+      return _partners[key] = (
+        name: data['name'] as String? ?? 'Kazi user',
+        photoUrl: data['photoUrl'] as String? ?? '',
+      );
+    } on FirebaseFunctionsException {
+      // Keep the conversation usable. The next load tries again.
+      return (name: 'Kazi user', photoUrl: '');
+    }
+  }
 
   static String chatIdFor(String jobId, String workerId) =>
       '${jobId}_$workerId';

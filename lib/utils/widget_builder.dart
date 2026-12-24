@@ -70,10 +70,12 @@ abstract final class Widgets {
     int currentIndex = 0;
     if (currentPath.startsWith('/employer/post-job')) {
       currentIndex = 1;
-    } else if (currentPath == '/chat') {
+    } else if (currentPath.startsWith('/employer/wallet')) {
       currentIndex = 2;
-    } else if (currentPath == '/profile') {
+    } else if (currentPath == '/chat') {
       currentIndex = 3;
+    } else if (currentPath == '/profile') {
+      currentIndex = 4;
     }
 
     return NavigationBar(
@@ -85,8 +87,10 @@ abstract final class Widgets {
           case 1:
             context.go('/employer/post-job');
           case 2:
-            context.go('/chat', extra: {'role': AppConstants.roleEmployer});
+            context.go('/employer/wallet');
           case 3:
+            context.go('/chat', extra: {'role': AppConstants.roleEmployer});
+          case 4:
             context.go('/profile', extra: {'role': AppConstants.roleEmployer});
         }
       },
@@ -100,6 +104,11 @@ abstract final class Widgets {
           icon: Icon(Icons.add_circle_outline_rounded),
           selectedIcon: Icon(Icons.add_circle_rounded),
           label: 'Post job',
+        ),
+        NavigationDestination(
+          icon: Icon(Icons.account_balance_wallet_outlined),
+          selectedIcon: Icon(Icons.account_balance_wallet_rounded),
+          label: 'Wallet',
         ),
         NavigationDestination(
           icon: Icon(Icons.chat_bubble_outline_rounded),

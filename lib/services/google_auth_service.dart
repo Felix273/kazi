@@ -58,11 +58,12 @@ class GoogleAuthService {
         await firebaseUser.updatePhotoURL(googleUser.photoUrl);
       }
 
-      final profile = await AuthService.getUserProfileOnce(firebaseUser.uid);
+      var profile = await AuthService.getUserProfileOnce(firebaseUser.uid);
 
       if (profile != null) {
         if (profile.role != role) {
           await AuthService.updateUserRole(role);
+          profile = profile.copyWith(role: role);
         }
         await SessionService.save(profile.role);
         await NotificationService.syncTokenForCurrentUser();

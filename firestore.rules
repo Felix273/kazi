@@ -9,8 +9,11 @@ service cloud.firestore {
       return signedIn() && request.auth.uid == userId;
     }
 
+    // Team members only count as admins after two-step sign-in.
     function isAdmin() {
-      return signedIn() && request.auth.token.admin == true;
+      return signedIn()
+        && request.auth.token.admin == true
+        && 'sign_in_second_factor' in request.auth.token.firebase;
     }
 
     function currentUser() {
@@ -43,8 +46,34 @@ service cloud.firestore {
       );
     }
 
+    // The server recalculates these before charging; this keeps the amounts shown
+    // to workers honest.
+    function hasStandardFees(jobData) {
+      return math.abs(jobData.employerPaysKES - jobData.salaryKES * 1.1) < 0.01
+        && math.abs(jobData.workerEarnsKES - jobData.salaryKES * 0.95) < 0.01
+        && math.abs(jobData.platformFeeKES - jobData.salaryKES * 0.15) < 0.01;
+    }
+
+    function hasValidAlertSettings(user) {
+      return user.get('enableJobAlerts', true) is bool
+        && user.get('enableStatusAlerts', true) is bool
+        && user.get('preferredRadiusKm', 10) is number
+        && user.get('preferredRadiusKm', 10) > 0
+        && user.get('preferredRadiusKm', 10) <= 100;
+    }
+
+    // Employers choose whom to hire from these, so they must match the profile.
+    function matchesOwnProfile(application) {
+      let user = currentUser();
+      return application.get('isVerified', false) == user.get('isVerified', false)
+        && application.get('workerRating', 0) == user.get('averageRating', 0)
+        && application.get('totalJobsCompleted', 0) == user.get('totalJobsCompleted', 0);
+    }
+
     match /users/{userId} {
-      allow read: if signedIn() || isAdmin();
+      // Profiles hold phone numbers, emails and home coordinates. Other users'
+      // names and photos come from the getChatPartner function.
+      allow read: if isSelf(userId) || isAdmin();
 
       allow create: if isSelf(userId)
         && request.resource.data.role in ['employer', 'jobseeker']
@@ -74,8 +103,11 @@ service cloud.firestore {
             'fcmToken',
             'fcmTokenUpdatedAt',
             'notificationSettings',
+            'enableJobAlerts',
+            'enableStatusAlerts',
+            'preferredRadiusKm',
             'updatedAt'
-          ]) ||
+          ]) && hasValidAlertSettings(request.resource.data) ||
           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'role',
             'updatedAt'
@@ -92,12 +124,14 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isSelf(userId);
+      // The deleteAccount function first checks for active jobs, disputes and money.
+      allow delete: if false;
     }
 
     match /settings/{settingId} {
       allow read: if true;
-      allow write: if isAdmin();
+      // Changed through the back office functions, which keep a history.
+      allow write: if false;
     }
 
     match /emailOtps/{otpId} {
@@ -130,8 +164,9 @@ service cloud.firestore {
     }
 
     match /jobs/{jobId} {
-      // Allow public list and get so marketplace metrics, open postings, and pricing benchmarks work seamlessly
-      allow list, get: if true;
+      // Any signed-in user can browse jobs, so keep private details (phone
+      // numbers, exact addresses) out of these documents.
+      allow read: if signedIn();
 
       allow create: if isEmployer()
         && request.resource.data.keys().hasOnly([
@@ -155,7 +190,6 @@ service cloud.firestore {
           'geohash',
           'employerId',
           'employerName',
-          'employerPhone',
           'status',
           'paymentStatus',
           'applicantCount',
@@ -174,10 +208,12 @@ service cloud.firestore {
         && request.resource.data.employerPaysKES is number
         && request.resource.data.workerEarnsKES is number
         && request.resource.data.platformFeeKES is number
+        && hasStandardFees(request.resource.data)
         && request.resource.data.location is latlng
         && request.resource.data.startDate is timestamp
         && request.resource.data.createdAt is timestamp
-        && request.resource.data.updatedAt is timestamp;
+        && request.resource.data.updatedAt is timestamp
+        && existsAfter(/databases/$(database)/documents/jobLocations/$(jobId));
 
       allow update: if signedIn() && (
         employerEditsOpenJob() ||
@@ -193,6 +229,9 @@ service cloud.firestore {
           && request.resource.data.status == 'open'
           && request.resource.data.employerId == resource.data.employerId
           && request.resource.data.paymentStatus == resource.data.paymentStatus
+          && request.resource.data.salaryKES is number
+          && request.resource.data.salaryKES > 0
+          && hasStandardFees(request.resource.data)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'title',
             'category',
@@ -209,7 +248,6 @@ service cloud.firestore {
             'location',
             'neighborhood',
             'geohash',
-            'employerPhone',
             'updatedAt'
           ]);
       }
@@ -241,6 +279,33 @@ service cloud.firestore {
       }
     }
 
+    // The exact place of a job. Everyone else only sees the job's neighborhood.
+    match /jobLocations/{jobId} {
+      function canSeeExactLocation(jobData) {
+        return jobData.employerId == request.auth.uid || (
+          jobData.status == 'hired' &&
+          jobData.get('hiredWorkerId', '') == request.auth.uid
+        );
+      }
+
+      // Locked after check-in, so the pin cannot be moved to block check-out.
+      function canPlacePin(jobData) {
+        return jobData.employerId == request.auth.uid
+          && jobData.status in ['open', 'payment_pending', 'hired']
+          && jobData.get('workStatus', '') != 'in_progress';
+      }
+
+      allow read: if isAdmin() || (signedIn() && canSeeExactLocation(job(jobId)));
+
+      allow create, update: if signedIn()
+        && canPlacePin(getAfter(/databases/$(database)/documents/jobs/$(jobId)).data)
+        && request.resource.data.keys().hasOnly(['location', 'updatedAt'])
+        && request.resource.data.location is latlng
+        && request.resource.data.updatedAt is timestamp;
+
+      allow delete: if false;
+    }
+
     match /applications/{applicationId} {
       allow create: if signedIn()
         && request.resource.data.workerId == request.auth.uid
@@ -248,7 +313,8 @@ service cloud.firestore {
         && request.resource.data.status == 'pending'
         && job(request.resource.data.jobId).status == 'open'
         && job(request.resource.data.jobId).employerId != request.auth.uid
-        && request.resource.data.employerId == job(request.resource.data.jobId).employerId;
+        && request.resource.data.employerId == job(request.resource.data.jobId).employerId
+        && matchesOwnProfile(request.resource.data);
 
       allow list: if isAdmin() || (
         signedIn() && (
@@ -331,7 +397,8 @@ service cloud.firestore {
     }
 
     match /chats/{chatId} {
-      allow list: if isAdmin() || isChatParticipant(resource.data);
+      // The app lists chats by participantIds, so the rule has to check that field.
+      allow list: if isAdmin() || (signedIn() && request.auth.uid in resource.data.participantIds);
       allow get: if isAdmin() || (signedIn() && (resource == null || isChatParticipant(resource.data)));
 
       allow create: if signedIn()
@@ -340,6 +407,7 @@ service cloud.firestore {
           request.resource.data.employerId,
           request.resource.data.workerId
         ])
+        && request.resource.data.participantIds.size() == 2
         && job(request.resource.data.jobId).status in ['hired', 'completed']
         && job(request.resource.data.jobId).employerId == request.resource.data.employerId
         && job(request.resource.data.jobId).hiredWorkerId == request.resource.data.workerId;
@@ -396,7 +464,14 @@ service cloud.firestore {
     }
 
     match /adminAlerts/{alertId} {
-      allow read, write: if isAdmin();
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // Back office history. Nobody can change it, admins included.
+    match /adminAudit/{entryId} {
+      allow read: if isAdmin();
+      allow write: if false;
     }
   }
 }

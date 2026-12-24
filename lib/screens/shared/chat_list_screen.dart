@@ -1,4 +1,3 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -280,7 +279,7 @@ class _ChatTile extends StatelessWidget {
         : chat.employerId;
 
     return FutureBuilder<_ChatPreviewData>(
-      future: _loadPreview(otherUserId),
+      future: _loadPreview(),
       builder: (context, snapshot) {
         if (!snapshot.hasData) {
           return Widgets.shimmerLoader(height: 92);
@@ -409,19 +408,18 @@ class _ChatTile extends StatelessWidget {
     );
   }
 
-  Future<_ChatPreviewData> _loadPreview(String otherUserId) async {
+  Future<_ChatPreviewData> _loadPreview() async {
     final results = await Future.wait<Object?>([
-      FirebaseFirestore.instance.collection('users').doc(otherUserId).get(),
+      ChatService.getChatPartner(chat.id),
       ChatService.getLastMessage(chat.id),
       ChatService.getUnreadCount(chat.id, currentUserId),
     ]);
 
-    final userDocument = results[0] as DocumentSnapshot<Map<String, dynamic>>;
-    final userData = userDocument.data() ?? const <String, dynamic>{};
+    final partner = results[0] as ({String name, String photoUrl});
 
     return _ChatPreviewData(
-      name: userData['name'] as String? ?? 'Kazi user',
-      photo: userData['photoUrl'] as String? ?? '',
+      name: partner.name,
+      photo: partner.photoUrl,
       message: results[1] as MessageModel?,
       unreadCount: results[2] as int? ?? 0,
     );

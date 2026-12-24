@@ -17,7 +17,6 @@ void main() {
       isUrgent: false,
       employerId: 'employer-1',
       employerName: 'Employer',
-      employerPhone: '254700000000',
       location: const GeoPoint(-1.2921, 36.8219),
       neighborhood: 'Nairobi',
       geohash: 'kzf0',

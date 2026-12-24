@@ -1,3 +1,5 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 enum WageStatus {
   belowMarket,
   fairMarket,
@@ -69,8 +71,35 @@ class PricingCalculatorService {
   static const double minimumFairHourlyRate = 150.0;
   static const double defaultBaseHourlyRate = 250.0;
 
+  static Map<String, double> _publishedRates = const {};
+
+  /// Uses the rates saved in the back office. The built-in rates stay in place
+  /// for categories without one, and when the rates cannot be loaded.
+  static Future<void> loadPublishedRates(FirebaseFirestore firestore) async {
+    try {
+      final document = await firestore
+          .collection('settings')
+          .doc('category_rates')
+          .get();
+      final rates = <String, double>{};
+      for (final rate in document.data()?['rates'] as List? ?? const []) {
+        if (rate is! Map) continue;
+        final category = rate['category'];
+        final hourly = rate['baseHourlyRate'];
+        if (category is String && hourly is num && hourly > 0) {
+          rates[category] = hourly.toDouble();
+        }
+      }
+      _publishedRates = rates;
+    } catch (error) {
+      debugPrint('Could not load category rates: $error');
+    }
+  }
+
   static double getBaseHourlyRate(String category) {
-    return categoryBaseHourlyRates[category] ?? defaultBaseHourlyRate;
+    return _publishedRates[category] ??
+        categoryBaseHourlyRates[category] ??
+        defaultBaseHourlyRate;
   }
 
   static double getComplexityMultiplier(String complexity) {

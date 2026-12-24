@@ -46,6 +46,76 @@ class _ViewApplicantsScreenState extends State<ViewApplicantsScreen> {
   bool _isProcessing = false;
 
   @override
+  void initState() {
+    super.initState();
+    _checkUnfinishedPayment();
+  }
+
+  /// Settles a payment that was still pending when the employer last left.
+  Future<void> _checkUnfinishedPayment() async {
+    try {
+      final job = await FirebaseFirestore.instance
+          .collection('jobs')
+          .doc(widget.jobId)
+          .get();
+      final transactionId = job.data()?['pendingTransactionId'] as String?;
+      if (transactionId == null) return;
+
+      final status = await PaymentService.checkHirePayment(transactionId);
+      if (mounted) _showPaymentResult(status);
+    } catch (_) {
+      // The applicant list still works; the next visit checks again.
+    }
+  }
+
+  void _showPaymentResult(String status) {
+    final hired = status == 'escrowed';
+    final message = switch (status) {
+      'escrowed' => 'Payment received. The worker has been hired.',
+      'failed' => 'The M-Pesa payment was not completed. No one was hired.',
+      'needs_review' =>
+        'We received a payment but could not complete the hire. Our team has been alerted.',
+      _ =>
+        'M-Pesa has not confirmed the payment yet. Please do not pay again. Reopen this page in a few minutes.',
+    };
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        duration: const Duration(seconds: 6),
+        backgroundColor: hired ? AppTheme.success : null,
+      ),
+    );
+  }
+
+  Future<String> _waitForPayment(String transactionId, String phone) async {
+    final navigator = Navigator.of(context, rootNavigator: true);
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          title: const Text('Check your phone'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const CircularProgressIndicator(),
+              const SizedBox(height: AppSpacing.lg),
+              Text(
+                'Enter your M-Pesa PIN on $phone to pay. Keep this page open while we confirm the payment.',
+                textAlign: TextAlign.center,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    final status = await PaymentService.waitForHirePayment(transactionId);
+    if (navigator.mounted) navigator.pop();
+    return status;
+  }
+
+  @override
   Widget build(BuildContext context) {
     return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
       stream: FirebaseFirestore.instance
@@ -61,6 +131,11 @@ class _ViewApplicantsScreenState extends State<ViewApplicantsScreen> {
             stream: FirebaseFirestore.instance
                 .collection('applications')
                 .where('jobId', isEqualTo: widget.jobId)
+                // The database only allows employers to list their own applicants.
+                .where(
+                  'employerId',
+                  isEqualTo: FirebaseAuth.instance.currentUser?.uid ?? '',
+                )
                 .orderBy('appliedAt', descending: false)
                 .snapshots(),
             builder: (context, applicationSnapshot) {
@@ -202,12 +277,31 @@ class _ViewApplicantsScreenState extends State<ViewApplicantsScreen> {
         .get();
 
     final job = jobDocument.data();
+    final employerId = FirebaseAuth.instance.currentUser?.uid;
 
-    if (job == null || !mounted) return;
+    if (job == null || employerId == null) return;
 
-    final employerPays =
-        (job['employerPaysKES'] as num?)?.toDouble() ??
-        ((job['salaryKES'] as num?)?.toDouble() ?? 0) * 1.10;
+    final employerDocument = await FirebaseFirestore.instance
+        .collection('users')
+        .doc(employerId)
+        .get();
+
+    if (!mounted) return;
+
+    final phone = employerDocument.data()?['phone'] as String? ?? '';
+
+    if (phone.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Add your M-Pesa phone number to your profile first.'),
+        ),
+      );
+      return;
+    }
+
+    // The server charges the same amount, rounded to whole shillings.
+    final employerPays = (((job['salaryKES'] as num?)?.toDouble() ?? 0) * 1.10)
+        .roundToDouble();
 
     final workerName = application['workerName'] as String? ?? 'this applicant';
 
@@ -242,14 +336,14 @@ class _ViewApplicantsScreenState extends State<ViewApplicantsScreen> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
-                      Icons.science_outlined,
+                      Icons.phone_android_rounded,
                       size: 18,
                       color: scheme.onTertiaryContainer,
                     ),
                     const SizedBox(width: AppSpacing.sm),
                     Expanded(
                       child: Text(
-                        'Demo mode: no real money will be charged.',
+                        'M-Pesa number: $phone',
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: scheme.onTertiaryContainer,
                           fontWeight: FontWeight.w600,
@@ -261,7 +355,7 @@ class _ViewApplicantsScreenState extends State<ViewApplicantsScreen> {
               ),
               const SizedBox(height: AppSpacing.md),
               Text(
-                'Confirming will simulate the M-Pesa payment, mark the applicant as hired, and escrow the funds.',
+                'You will get an M-Pesa prompt on this number. Kazi holds the money until the work is done.',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodyMedium?.copyWith(
                   color: scheme.onSurfaceVariant,
@@ -299,7 +393,7 @@ class _ViewApplicantsScreenState extends State<ViewApplicantsScreen> {
               ),
               const SizedBox(height: AppSpacing.md),
               Text(
-                'The applicant will be hired after the demo payment is confirmed.',
+                'The applicant will be hired after your payment is confirmed.',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: scheme.onSurfaceVariant,
@@ -318,8 +412,8 @@ class _ViewApplicantsScreenState extends State<ViewApplicantsScreen> {
               onPressed: () {
                 Navigator.pop(dialogContext, true);
               },
-              icon: const Icon(Icons.science_outlined),
-              label: const Text('Simulate hire'),
+              icon: const Icon(Icons.lock_outline_rounded),
+              label: const Text('Pay and hire'),
             ),
           ],
         );
@@ -334,27 +428,7 @@ class _ViewApplicantsScreenState extends State<ViewApplicantsScreen> {
     });
 
     try {
-      final employerId = FirebaseAuth.instance.currentUser?.uid;
-
-      if (employerId == null) {
-        throw StateError('Not authenticated.');
-      }
-
-      final employerDocument = await FirebaseFirestore.instance
-          .collection('users')
-          .doc(employerId)
-          .get();
-
-      final phone =
-          employerDocument.data()?['phone'] as String? ??
-          job['employerPhone'] as String? ??
-          '';
-
-      if (phone.isEmpty) {
-        throw StateError('Add your M-Pesa phone number to your profile first.');
-      }
-
-      final result = await PaymentService.mockHireApplicant(
+      final result = await PaymentService.hireApplicant(
         jobId: widget.jobId,
         applicationId: applicationId,
         workerId: applicantId,
@@ -363,22 +437,25 @@ class _ViewApplicantsScreenState extends State<ViewApplicantsScreen> {
 
       if (!mounted) return;
 
-      final mockCompleted = result['status'] == 'mock_completed';
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            mockCompleted
-                ? 'Demo hire complete. Funds are escrowed.'
-                : 'Demo payment could not be completed.',
+      if (result['status'] == 'mock_completed') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Demo hire complete. No real money was charged.'),
+            backgroundColor: AppTheme.success,
           ),
-          backgroundColor: AppTheme.success,
-        ),
-      );
-
-      if (mockCompleted) {
+        );
         Navigator.pop(context, true);
+        return;
       }
+
+      final status = await _waitForPayment(
+        result['transactionId'] as String,
+        phone,
+      );
+      if (!mounted) return;
+
+      _showPaymentResult(status);
+      if (status == 'escrowed') Navigator.pop(context, true);
     } catch (error) {
       if (!mounted) return;
 

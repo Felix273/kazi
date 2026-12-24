@@ -1,5 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import '../constants/app_constants.dart';
+
 class JobModel {
   final String id;
   final String title;
@@ -16,7 +18,6 @@ class JobModel {
   final bool isUrgent;
   final String employerId;
   final String employerName;
-  final String employerPhone;
   final GeoPoint location;
   final String neighborhood;
   final String geohash;
@@ -27,6 +28,10 @@ class JobModel {
   final DateTime? completedAt;
   final String? hiredWorkerId;
   final String? hiredWorkerName;
+  final String? workStatus;
+  final String? paymentStatus;
+  final String? disputeStatus;
+  final double? refundedAmountKES;
   final double? distanceKm;
 
   const JobModel({
@@ -45,7 +50,6 @@ class JobModel {
     required this.isUrgent,
     required this.employerId,
     required this.employerName,
-    required this.employerPhone,
     required this.location,
     required this.neighborhood,
     required this.geohash,
@@ -56,6 +60,10 @@ class JobModel {
     this.completedAt,
     this.hiredWorkerId,
     this.hiredWorkerName,
+    this.workStatus,
+    this.paymentStatus,
+    this.disputeStatus,
+    this.refundedAmountKES,
     this.distanceKm,
   });
 
@@ -80,7 +88,6 @@ class JobModel {
       isUrgent: map['isUrgent'] as bool? ?? false,
       employerId: map['employerId'] as String? ?? '',
       employerName: map['employerName'] as String? ?? 'Employer',
-      employerPhone: map['employerPhone'] as String? ?? '',
       location: map['location'] as GeoPoint? ?? const GeoPoint(0, 0),
       neighborhood: map['neighborhood'] as String? ?? 'Unknown',
       geohash: map['geohash'] as String? ?? '',
@@ -91,6 +98,10 @@ class JobModel {
       completedAt: (map['completedAt'] as Timestamp?)?.toDate(),
       hiredWorkerId: map['hiredWorkerId'] as String?,
       hiredWorkerName: map['hiredWorkerName'] as String?,
+      workStatus: map['workStatus'] as String?,
+      paymentStatus: map['paymentStatus'] as String?,
+      disputeStatus: map['disputeStatus'] as String?,
+      refundedAmountKES: (map['refundedAmountKES'] as num?)?.toDouble(),
       distanceKm: distanceKm ?? (map['distanceKm'] as num?)?.toDouble(),
     );
   }
@@ -114,7 +125,6 @@ class JobModel {
       'isUrgent': isUrgent,
       'employerId': employerId,
       'employerName': employerName,
-      'employerPhone': employerPhone,
       'location': location,
       'neighborhood': neighborhood,
       'geohash': geohash,
@@ -143,7 +153,6 @@ class JobModel {
     bool? isUrgent,
     String? employerId,
     String? employerName,
-    String? employerPhone,
     GeoPoint? location,
     String? neighborhood,
     String? geohash,
@@ -172,7 +181,6 @@ class JobModel {
       isUrgent: isUrgent ?? this.isUrgent,
       employerId: employerId ?? this.employerId,
       employerName: employerName ?? this.employerName,
-      employerPhone: employerPhone ?? this.employerPhone,
       location: location ?? this.location,
       neighborhood: neighborhood ?? this.neighborhood,
       geohash: geohash ?? this.geohash,
@@ -183,13 +191,17 @@ class JobModel {
       completedAt: completedAt ?? this.completedAt,
       hiredWorkerId: hiredWorkerId ?? this.hiredWorkerId,
       hiredWorkerName: hiredWorkerName ?? this.hiredWorkerName,
+      workStatus: workStatus,
+      paymentStatus: paymentStatus,
+      disputeStatus: disputeStatus,
+      refundedAmountKES: refundedAmountKES,
       distanceKm: distanceKm ?? this.distanceKm,
     );
   }
 
-  double get employerPays => salaryKES * 1.10;
-  double get workerEarns => salaryKES * 0.95;
-  double get platformFee => salaryKES * 0.15;
+  double get employerPays => salaryKES * (1 + AppConstants.employerFeePercent);
+  double get workerEarns => salaryKES * (1 - AppConstants.workerFeePercent);
+  double get platformFee => salaryKES * AppConstants.platformFeePercent;
 
   static const Map<String, double> _complexityMultipliers = {
     'simple': 1.0,

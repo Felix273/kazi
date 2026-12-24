@@ -93,7 +93,15 @@ class _PhoneLoginScreenState extends ConsumerState<PhoneLoginScreen> {
         },
         codeAutoRetrievalTimeout: (verificationId) {
           if (!mounted) return;
-          setState(() => _verificationId = verificationId);
+          setState(() {
+            // This also fires a minute after a code was sent, which is not an error.
+            if (_isLoading && _verificationId == null) {
+              _isLoading = false;
+              _errorMessage =
+                  'The verification request timed out. Check your connection and try again.';
+            }
+            _verificationId = verificationId;
+          });
         },
         timeout: const Duration(seconds: 60),
       );
@@ -116,6 +124,11 @@ class _PhoneLoginScreenState extends ConsumerState<PhoneLoginScreen> {
         return 'Too many verification attempts. Try again later.';
       case 'network-request-failed':
         return 'A network error occurred. Check your connection.';
+      case 'unknown':
+        if (error.message?.contains('17020') ?? false) {
+          return 'A network error occurred while requesting the SMS. Check your connection and try again.';
+        }
+        return error.message ?? 'Phone verification failed. Please try again.';
       case 'quota-exceeded':
         return 'The verification limit has been reached. Try again later.';
       case 'session-expired':

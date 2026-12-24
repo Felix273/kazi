@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
-import 'package:firebase_core/firebase_core.dart';
 import 'package:go_router/go_router.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+
+import '../config/firebase_env.dart';
+import '../constants/app_constants.dart';
+import 'session_service.dart';
 
 // Global navigator key for notification routing
 final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>(
@@ -13,8 +16,25 @@ final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>(
 // Background message handler (must be top-level function)
 @pragma('vm:entry-point')
 Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
-  await Firebase.initializeApp();
+  await initializeFirebase();
   debugPrint('Handling background message: ${message.messageId}');
+}
+
+/// The screen a tapped notification opens.
+String notificationRoute(Map<String, dynamic> data, {required String role}) {
+  final isEmployer = role == AppConstants.roleEmployer;
+  final jobId = data['jobId'] as String? ?? '';
+  switch (data['type']) {
+    case 'chat_message':
+      final chatId = data['chatId'] as String? ?? '';
+      return chatId.isEmpty ? '/chat' : '/chat/$chatId';
+    case 'KAZI_PAYMENT':
+      return isEmployer ? '/employer/wallet' : '/jobseeker/wallet';
+    case 'KAZI_NEW_JOB' when !isEmployer && jobId.isNotEmpty:
+      return '/jobseeker/job/$jobId';
+  }
+  if (jobId.isEmpty) return SessionService.homeForRole(role);
+  return isEmployer ? '/employer/job/$jobId' : '/jobseeker/applications';
 }
 
 class NotificationService {
@@ -108,55 +128,13 @@ class NotificationService {
     _handleNotificationNavigation(message);
   }
 
-  // Navigate based on notification data
-  static void _handleNotificationNavigation(RemoteMessage message) {
-    final data = message.data;
-    final type = data['type'] as String?;
-    final jobId = data['jobId'] as String?;
-
-    debugPrint('Navigating for notification type: $type, jobId: $jobId');
-
+  static Future<void> _handleNotificationNavigation(
+    RemoteMessage message,
+  ) async {
+    final role = await SessionService.role;
     final context = rootNavigatorKey.currentContext;
-    if (context == null) return;
-
-    switch (type) {
-      case 'checkin':
-      case 'job_completed':
-      case 'KAZI_HIRED':
-      case 'KAZI_PAYMENT':
-        if (jobId != null && jobId.isNotEmpty) {
-          context.go('/job/$jobId');
-        } else {
-          context.go('/jobseeker/home');
-        }
-        break;
-      case 'chat_message':
-        final chatId = data['chatId'] as String?;
-        context.go(chatId == null ? '/chat' : '/chat/$chatId');
-        break;
-      case 'rating_prompt':
-        context.go('/jobseeker/home');
-        break;
-      case 'dispute_filed':
-      case 'new_dispute':
-        context.go('/settings');
-        break;
-      case 'KAZI_NEW_JOB':
-      case 'new_job':
-        if (jobId != null && jobId.isNotEmpty) {
-          context.go('/job/$jobId');
-        } else {
-          context.go('/jobseeker/home');
-        }
-        break;
-      default:
-        if (jobId != null && jobId.isNotEmpty) {
-          context.go('/job/$jobId');
-        } else {
-          context.go('/jobseeker/home');
-        }
-        break;
-    }
+    if (context == null || !context.mounted) return;
+    context.go(notificationRoute(message.data, role: role ?? 'jobseeker'));
   }
 
   // Subscribe to topic (for broadcast notifications)
