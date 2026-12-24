@@ -52,6 +52,7 @@ module.exports = ({
   declineOtherApplications,
   releaseJobPayment,
   prepareRefund,
+  refundToWallet,
   settleWithdrawal,
   refreshAverageRating,
 }) => {
@@ -149,7 +150,7 @@ module.exports = ({
       const jobId = requireId(data.jobId, 'jobId');
       const reason = requireText(data.reason, 'Reason');
       const jobRef = jobs.doc(jobId);
-      const { job, paymentStatus } = await db.runTransaction(async (transaction) => {
+      const { job, refunded } = await db.runTransaction(async (transaction) => {
         const current = (await transaction.get(jobRef)).data();
         if (!current) throw new HttpsError('not-found', 'Job not found.');
         if (current.status === 'payment_pending') {
@@ -163,11 +164,15 @@ module.exports = ({
         }
         await requireNoOpenDispute(transaction, jobId);
         const refund =
-          current.status === 'hired' ? await prepareRefund(transaction, jobId) : null;
-        const status = refund ? refund() : current.paymentStatus || 'not_started';
+          current.status === 'hired'
+            ? await prepareRefund(transaction, jobId, current.title)
+            : null;
+        const refunded = refund ? refund() : null;
+        const status = refund ? 'refunded' : current.paymentStatus || 'not_started';
         transaction.update(jobRef, {
           status: 'cancelled',
           paymentStatus: status,
+          ...(refund ? { refundedAmountKES: refunded } : {}),
           updatedAt: FieldValue.serverTimestamp(),
         });
         if (current.hiredApplicationId) {
@@ -181,9 +186,9 @@ module.exports = ({
           targetType: 'job',
           targetId: jobId,
           reason,
-          details: { previousStatus: current.status, paymentStatus: status },
+          details: { previousStatus: current.status, refunded },
         });
-        return { job: current, paymentStatus: status };
+        return { job: current, refunded };
       });
       await declineOtherApplications(jobId, job.hiredApplicationId);
       const title = job.title || 'your job';
@@ -191,7 +196,9 @@ module.exports = ({
         sendNotificationToUser(
           job.employerId,
           'Job cancelled by Kazi',
-          `"${title}" was cancelled. Reason: ${reason}`,
+          `"${title}" was cancelled. Reason: ${reason}${
+            refunded ? ` KES ${refunded} is back in your Kazi wallet.` : ''
+          }`,
           { type: 'job_cancelled', jobId },
         ),
         sendNotificationToUser(
@@ -201,7 +208,7 @@ module.exports = ({
           { type: 'job_cancelled', jobId },
         ),
       ]);
-      return { status: 'cancelled', paymentStatus };
+      return { status: 'cancelled', refunded };
     }),
 
     adminReleaseJobPayment: adminCall(async (data, auth) => {
@@ -229,68 +236,44 @@ module.exports = ({
       return { amount };
     }),
 
-    // Kazi does not send refunds itself. Staff pay through the M-Pesa portal and
-    // record the receipt here.
+    // For money that arrived but could not be used, such as a late payment for a
+    // job that was already taken.
     adminSettleRefund: adminCall(async (data, auth) => {
       const transactionId = requireId(data.transactionId, 'transactionId');
       const reason = requireText(data.reason, 'Note');
-      const refunded = data.outcome === 'refunded';
-      if (!refunded && data.outcome !== 'no_refund') {
+      const refunding = data.outcome === 'refunded';
+      if (!refunding && data.outcome !== 'no_refund') {
         throw new HttpsError('invalid-argument', 'Choose a valid outcome.');
       }
-      const receipt = refunded ? requireReceipt(data.receipt) : null;
-      const amount = refunded ? Number(data.amount) : 0;
-      if (refunded && !(amount > 0)) {
-        throw new HttpsError('invalid-argument', 'Enter the amount you refunded.');
-      }
       const paymentRef = transactions.doc(transactionId);
-      const payment = await db.runTransaction(async (transaction) => {
+      const { payment, refunded } = await db.runTransaction(async (transaction) => {
         const current = (await transaction.get(paymentRef)).data();
         if (!current || !['job_payment', 'boost'].includes(current.type)) {
           throw new HttpsError('not-found', 'Payment not found.');
         }
-        if (!['refund_due', 'needs_review'].includes(current.status)) {
+        if (current.status !== 'needs_review') {
+          throw new HttpsError('failed-precondition', 'This payment is not waiting for review.');
+        }
+        if (refunding && !(current.receivedAmount > 0)) {
           throw new HttpsError(
             'failed-precondition',
-            'This payment is not waiting for a refund.',
+            'M-Pesa did not report how much arrived, so Kazi cannot refund this payment.',
           );
         }
-        // A payment under review may have a wrong amount, so it has no upper limit.
-        if (current.status === 'refund_due') {
-          if (!refunded) {
-            throw new HttpsError(
-              'failed-precondition',
-              'This refund was already decided, so it has to be paid.',
-            );
-          }
-          if (amount !== current.amount) {
-            throw new HttpsError(
-              'invalid-argument',
-              `The refund must be exactly KES ${current.amount}.`,
-            );
-          }
-        }
-        if (receipt) await requireUnusedReceipt(transaction, receipt);
-        const jobRef = current.jobId ? jobs.doc(current.jobId) : null;
-        const job = jobRef ? (await transaction.get(jobRef)).data() : null;
         const alertRef = db.collection('adminAlerts').doc(`payment_${transactionId}`);
         const alert = await transaction.get(alertRef);
 
-        transaction.update(paymentRef, {
-          status: refunded ? 'refunded' : 'closed',
-          ...(refunded
-            ? {
-                settlementReceipt: receipt,
-                refundedAmount: amount,
-                refundedAt: FieldValue.serverTimestamp(),
-              }
-            : {}),
-        });
-        if (current.status === 'refund_due' && job?.paymentStatus === 'refund_due') {
-          transaction.update(jobRef, {
-            paymentStatus: 'refunded',
-            updatedAt: FieldValue.serverTimestamp(),
-          });
+        let amount = 0;
+        if (refunding) {
+          amount = refundToWallet(
+            transaction,
+            paymentRef,
+            current,
+            current.receivedAmount,
+            'Refund of a payment that could not be used',
+          );
+        } else {
+          transaction.update(paymentRef, { status: 'closed' });
         }
         if (alert.exists) {
           transaction.update(alertRef, {
@@ -300,23 +283,23 @@ module.exports = ({
           });
         }
         recordAudit(transaction, auth, {
-          action: refunded ? 'refund_recorded' : 'payment_review_closed',
+          action: refunding ? 'payment_refunded' : 'payment_review_closed',
           targetType: 'transaction',
           targetId: transactionId,
           reason,
-          details: { jobId: current.jobId || null, amount, receipt },
+          details: { jobId: current.jobId || null, amount },
         });
-        return current;
+        return { payment: current, refunded: amount };
       });
-      if (refunded) {
+      if (refunded > 0) {
         await sendNotificationToUser(
           payment.userId,
-          'Refund sent',
-          `KES ${amount} was refunded to you through M-Pesa. Receipt: ${receipt}.`,
+          'Refund received',
+          `KES ${refunded} is back in your Kazi wallet. You can withdraw it to M-Pesa.`,
           { type: 'KAZI_PAYMENT', jobId: payment.jobId || '' },
         );
       }
-      return { status: refunded ? 'refunded' : 'closed' };
+      return { status: refunding ? 'refunded' : 'closed', refunded };
     }),
 
     // For withdrawals Safaricom never answered. Check the M-Pesa portal first.

@@ -11,9 +11,8 @@ import { PaymentTable, receiptOf } from "@/components/PaymentTable";
 import { useQueues } from "@/context/QueueContext";
 
 const PAGE = 50;
-type Tab = "refund_due" | "needs_review" | "processing" | "all";
+type Tab = "needs_review" | "processing" | "all";
 const HELP: Record<Tab, string> = {
-  refund_due: "Send each refund in the M-Pesa portal, then record its receipt here. Kazi never sends refunds itself.",
   needs_review: "Payments that did not match a job or an amount. Check each one in the M-Pesa portal.",
   processing: "Withdrawals Safaricom has not confirmed. After 30 minutes you can settle them by hand.",
   all: "Every payment, newest first.",
@@ -22,7 +21,7 @@ const HELP: Record<Tab, string> = {
 function Payments() {
   const requested = useSearchParams().get("tab") as Tab | null;
   const queues = useQueues();
-  const [tab, setTab] = useState<Tab>(requested && requested in HELP ? requested : "refund_due");
+  const [tab, setTab] = useState<Tab>(requested && requested in HELP ? requested : "needs_review");
   const [type, setType] = useState("");
   const [search, setSearch] = useState("");
   const [shown, setShown] = useState(PAGE);
@@ -41,7 +40,6 @@ function Payments() {
       : null
   );
   const data = {
-    refund_due: queues.refunds,
     needs_review: queues.reviews,
     processing: queues.withdrawals,
     all,
@@ -88,7 +86,6 @@ function Payments() {
           setSearch("");
         }}
         options={[
-          { value: "refund_due", label: "Refunds to send", count: queues.refunds.rows.length },
           { value: "needs_review", label: "To review", count: queues.reviews.rows.length },
           { value: "processing", label: "Withdrawals sending", count: queues.withdrawals.rows.length },
           { value: "all", label: "All payments" },
@@ -119,6 +116,7 @@ function Payments() {
               <option value="job_payment">Job payments</option>
               <option value="boost">Boosts</option>
               <option value="earning">Worker earnings</option>
+              <option value="refund">Refunds</option>
               <option value="withdrawal">Withdrawals</option>
             </select>
           </label>

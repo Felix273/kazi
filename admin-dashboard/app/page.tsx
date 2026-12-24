@@ -36,7 +36,6 @@ export default function OverviewPage() {
   const work: { label: string; href: string; data: Rows; rows?: Row[]; field?: string }[] = [
     { label: "IDs to check", href: "/verifications", data: queues.verifications, field: "submittedAt" },
     { label: "Open disputes", href: "/disputes", data: queues.disputes },
-    { label: "Refunds to send", href: "/payments", data: queues.refunds, field: "refundRequestedAt" },
     { label: "Payments to review", href: "/payments?tab=needs_review", data: queues.reviews },
     { label: "Stuck withdrawals", href: "/payments?tab=processing", data: queues.withdrawals, rows: stuck },
     { label: "Alerts", href: "/alerts", data: queues.alerts },

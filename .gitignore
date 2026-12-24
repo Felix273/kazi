@@ -44,9 +44,21 @@ app.*.map.json
 /android/app/profile
 /android/app/release
 
-# Firebase Functions environment files
-functions/.env.*
-!functions/.env.example
+# Environment files and credentials. Only templates are committed.
+.env
+.env.*
+!.env.example
+!.env.*.example
+.secret.*
+*service-account*.json
+*-firebase-adminsdk-*.json
+google-services.staging.json
+GoogleService-Info.staging.plist
+keys/
+*.pem
+*.p12
+*.pfx
+
 .firebase/
 **/.dart_tool/
 **/build/

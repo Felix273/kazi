@@ -1,5 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import '../constants/app_constants.dart';
+
 class JobModel {
   final String id;
   final String title;
@@ -26,6 +28,10 @@ class JobModel {
   final DateTime? completedAt;
   final String? hiredWorkerId;
   final String? hiredWorkerName;
+  final String? workStatus;
+  final String? paymentStatus;
+  final String? disputeStatus;
+  final double? refundedAmountKES;
   final double? distanceKm;
 
   const JobModel({
@@ -54,6 +60,10 @@ class JobModel {
     this.completedAt,
     this.hiredWorkerId,
     this.hiredWorkerName,
+    this.workStatus,
+    this.paymentStatus,
+    this.disputeStatus,
+    this.refundedAmountKES,
     this.distanceKm,
   });
 
@@ -88,6 +98,10 @@ class JobModel {
       completedAt: (map['completedAt'] as Timestamp?)?.toDate(),
       hiredWorkerId: map['hiredWorkerId'] as String?,
       hiredWorkerName: map['hiredWorkerName'] as String?,
+      workStatus: map['workStatus'] as String?,
+      paymentStatus: map['paymentStatus'] as String?,
+      disputeStatus: map['disputeStatus'] as String?,
+      refundedAmountKES: (map['refundedAmountKES'] as num?)?.toDouble(),
       distanceKm: distanceKm ?? (map['distanceKm'] as num?)?.toDouble(),
     );
   }
@@ -177,13 +191,17 @@ class JobModel {
       completedAt: completedAt ?? this.completedAt,
       hiredWorkerId: hiredWorkerId ?? this.hiredWorkerId,
       hiredWorkerName: hiredWorkerName ?? this.hiredWorkerName,
+      workStatus: workStatus,
+      paymentStatus: paymentStatus,
+      disputeStatus: disputeStatus,
+      refundedAmountKES: refundedAmountKES,
       distanceKm: distanceKm ?? this.distanceKm,
     );
   }
 
-  double get employerPays => salaryKES * 1.10;
-  double get workerEarns => salaryKES * 0.95;
-  double get platformFee => salaryKES * 0.15;
+  double get employerPays => salaryKES * (1 + AppConstants.employerFeePercent);
+  double get workerEarns => salaryKES * (1 - AppConstants.workerFeePercent);
+  double get platformFee => salaryKES * AppConstants.platformFeePercent;
 
   static const Map<String, double> _complexityMultipliers = {
     'simple': 1.0,

@@ -119,14 +119,30 @@ afterEach(() => {
   Object.assign(axios, originalAxios);
 });
 
-test('every export is a deployable function in africa-south1', () => {
+test('every export is a deployable function in the right region', () => {
   const entries = Object.entries(kazi);
   assert.ok(entries.length > 0);
   for (const [name, fn] of entries) {
     // africa-south1 has no 1st generation support, so v1 functions cannot deploy.
     assert.equal(fn.__endpoint?.platform, 'gcfv2', name);
-    assert.deepEqual(fn.__endpoint?.region, ['africa-south1'], name);
+    // The app only calls africa-south1. The scheduled check is never called.
+    const region = name === 'flagStuckWithdrawals' ? 'europe-west1' : 'africa-south1';
+    assert.deepEqual(fn.__endpoint?.region, [region], name);
   }
+});
+
+test('each function only gets the secrets it needs', () => {
+  const secretsOf = (name) =>
+    (kazi[name].__endpoint.secretEnvironmentVariables || []).map((secret) => secret.key);
+  const daraja = ['MPESA_CONSUMER_KEY', 'MPESA_CONSUMER_SECRET'];
+  const expected = {
+    initiateSTKPush: [...daraja, 'MPESA_PASSKEY'],
+    checkHirePayment: [...daraja, 'MPESA_PASSKEY'],
+    initiateBoostPayment: [...daraja, 'MPESA_PASSKEY'],
+    initiateB2CPayout: [...daraja, 'MPESA_B2C_SECURITY_CREDENTIAL'],
+    sendEmailOtp: ['SMTP_PASSWORD'],
+  };
+  for (const name of Object.keys(kazi)) assert.deepEqual(secretsOf(name), expected[name] || [], name);
 });
 
 for (const name of ['sendEmailOtp', 'verifyEmailOtp']) {
@@ -336,6 +352,7 @@ test('money that arrives after the job is gone is flagged for refund', async () 
   await post(kazi.mpesaCallback, requests.stk.CallBackURL, stkBody());
   assert.equal(job().status, 'cancelled');
   assert.equal(tx(transactionId).status, 'needs_review');
+  assert.equal(tx(transactionId).receivedAmount, 1100);
 });
 
 test('a rejected prompt reopens the job but a timeout keeps waiting', async () => {
@@ -515,7 +532,7 @@ for (const approved of [true, false]) {
   });
 }
 
-for (const status of ['released', 'refund_due', 'refunded', 'closed']) {
+for (const status of ['released', 'refunded', 'closed']) {
   test(`a late callback does not reopen a payment that is ${status}`, async () => {
     goLive();
     const { transactionId } = await hire();

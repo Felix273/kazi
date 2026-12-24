@@ -124,7 +124,8 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isSelf(userId);
+      // The deleteAccount function first checks for active jobs, disputes and money.
+      allow delete: if false;
     }
 
     match /settings/{settingId} {

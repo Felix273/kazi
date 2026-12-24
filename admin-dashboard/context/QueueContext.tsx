@@ -17,7 +17,6 @@ export function isStuck(withdrawal: Row, now: number) {
 interface Queues {
   verifications: Rows;
   disputes: Rows;
-  refunds: Rows;
   reviews: Rows;
   withdrawals: Rows;
   alerts: Rows;
@@ -33,7 +32,6 @@ export function QueueProvider({ children }: { children: React.ReactNode }) {
 
   const verifications = useRows("q:ids", withStatus("identityVerifications", "pending"));
   const disputes = useRows("q:disputes", withStatus("disputes", "open"));
-  const refunds = useRows("q:refunds", withStatus("transactions", "refund_due"));
   const reviews = useRows("q:reviews", withStatus("transactions", "needs_review"));
   const withdrawals = useRows("q:withdrawals", withStatus("transactions", "processing"));
   const alerts = useRows("q:alerts", withStatus("adminAlerts", "open"));
@@ -46,7 +44,7 @@ export function QueueProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <QueueContext.Provider
-      value={{ verifications, disputes, refunds, reviews, withdrawals, alerts, now }}
+      value={{ verifications, disputes, reviews, withdrawals, alerts, now }}
     >
       {children}
     </QueueContext.Provider>

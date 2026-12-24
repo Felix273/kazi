@@ -16,7 +16,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { ADMIN, PROJECT, call } from './helpers.js';
+import { ADMIN, PROJECT, call, eventually, runSchedule } from './helpers.js';
 
 setLogLevel('silent');
 const AUTH = `http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/projects/${PROJECT}`;
@@ -186,37 +186,26 @@ test('team access can be given and removed, but not your own', async () => {
   assert.equal((await asAdmin('adminListTeam', {})).team.length, 1);
 });
 
-test('cancelling a hired job queues one exact refund, with a receipt used once', async () => {
+test('cancelling a hired job refunds the employer once, to their wallet', async () => {
   await hiredJob();
+  await set('wallets/employer', { balanceKES: 40 });
   await asAdmin('adminCancelJob', { jobId: 'job1', reason });
   assert.equal((await get('jobs/job1')).status, 'cancelled');
-  assert.equal((await get('jobs/job1')).paymentStatus, 'refund_due');
-  assert.equal((await get('transactions/pay1')).status, 'refund_due');
+  assert.equal((await get('jobs/job1')).paymentStatus, 'refunded');
+  assert.equal((await get('jobs/job1')).refundedAmountKES, 110);
+  assert.equal((await get('transactions/pay1')).status, 'refunded');
   assert.equal((await get('applications/job1_worker')).status, 'cancelled');
+  const refund = await get('transactions/refund_pay1');
+  assert.deepEqual([refund.type, refund.userId, refund.amount], ['refund', 'employer', 110]);
+  assert.equal((await get('wallets/employer')).balanceKES, 150);
+
   await refused(asAdmin('adminCancelJob', { jobId: 'job1', reason }), /already closed/);
   await refused(asAdmin('adminReleaseJobPayment', { jobId: 'job1', reason }), /not held in escrow/);
-
-  const settle = (extra) =>
-    asAdmin('adminSettleRefund', {
-      transactionId: 'pay1',
-      outcome: 'refunded',
-      amount: 110,
-      receipt: RECEIPT,
-      reason,
-      ...extra,
-    });
-  await refused(settle({ receipt: 'no' }), /receipt number/);
-  await refused(settle({ amount: 1100 }), /exactly KES 110/);
-  await refused(settle({ outcome: 'no_refund' }), /has to be paid/);
-  await refused(settle({ receipt: 'AAA1111111' }), /already recorded/);
-  await settle();
-  assert.equal((await get('transactions/pay1')).status, 'refunded');
-  assert.equal((await get('jobs/job1')).paymentStatus, 'refunded');
-  await refused(settle(), /not waiting for a refund/);
-
-  await set('transactions/pay2', { type: 'boost', status: 'refund_due', amount: 110, userId: 'employer' });
-  await refused(settle({ transactionId: 'pay2' }), /already recorded/);
+  assert.equal((await get('wallets/employer')).balanceKES, 150);
   assert.equal(await get('wallets/worker'), undefined);
+  // The employer can take it out.
+  await call('initiateB2CPayout', 'employer', { amount: 150, phone: '0700000000' });
+  assert.equal((await get('wallets/employer')).balanceKES, 0);
 });
 
 test('a paid worker rules out a refund, and is only paid once', async () => {
@@ -234,12 +223,6 @@ test('a paid worker rules out a refund, and is only paid once', async () => {
   assert.equal((await get('wallets/worker')).balanceKES, 95);
 });
 
-test('demo payments never enter the refund queue', async () => {
-  await hiredJob({ payment: { isDemo: true } });
-  await asAdmin('adminCancelJob', { jobId: 'job1', reason });
-  assert.equal((await get('transactions/pay1')).status, 'refunded');
-});
-
 const frozenJob = async () => {
   await hiredJob({ job: { paymentStatus: 'frozen' }, payment: { status: 'frozen' } });
   await dispute('d1', 'employer', 'worker');
@@ -253,8 +236,9 @@ test('a dispute can refund the employer, which settles both sides', async () => 
   await refused(asAdmin('adminCancelJob', { jobId: 'job1', reason }), /open dispute/);
   await refused(decide('something'), /valid outcome/);
   await decide('refund_employer');
-  assert.equal((await get('transactions/pay1')).status, 'refund_due');
-  assert.equal((await get('jobs/job1')).paymentStatus, 'refund_due');
+  assert.equal((await get('transactions/pay1')).status, 'refunded');
+  assert.equal((await get('jobs/job1')).paymentStatus, 'refunded');
+  assert.equal((await get('wallets/employer')).balanceKES, 110);
   assert.equal((await get('disputes/d1')).status, 'resolved');
   assert.equal((await get('disputes/d2')).status, 'resolved');
   await refused(decide('pay_worker'), /already resolved/);
@@ -320,6 +304,45 @@ test('a payment under review can be closed, along with its alert', async () => {
   await asAdmin('adminSettleRefund', { transactionId: 'r1', outcome: 'no_refund', reason });
   assert.equal((await get('transactions/r1')).status, 'closed');
   assert.equal((await get('adminAlerts/payment_r1')).status, 'resolved');
+});
+
+test('a payment under review is refunded for exactly what arrived', async () => {
+  const review = { type: 'boost', status: 'needs_review', amount: 200, userId: 'employer' };
+  const settle = (transactionId) =>
+    asAdmin('adminSettleRefund', { transactionId, outcome: 'refunded', amount: 9999, reason });
+  await set('transactions/r1', { ...review, receivedAmount: 20 });
+  await set('transactions/r2', { ...review, receivedAmount: null });
+  assert.equal((await settle('r1')).refunded, 20);
+  assert.equal((await get('wallets/employer')).balanceKES, 20);
+  await refused(settle('r1'), /not waiting for review/);
+  await refused(settle('r2'), /did not report how much/);
+  assert.equal((await get('wallets/employer')).balanceKES, 20);
+  assert.equal((await audits('payment_refunded'))[0].details.amount, 20);
+});
+
+test('withdrawals without an answer raise one alert, which closes when settled', async () => {
+  const withdrawal = (id, minutes) =>
+    set(`transactions/${id}`, {
+      type: 'withdrawal',
+      status: 'processing',
+      userId: 'worker',
+      workerId: 'worker',
+      amount: 60,
+      createdAt: minutesAgo(minutes),
+    });
+  await withdrawal('old', 45);
+  await withdrawal('new', 5);
+  await set('wallets/worker', { balanceKES: 0, pendingWithdrawal: 60 });
+  await runSchedule('flagStuckWithdrawals');
+  await eventually(async () => await get('adminAlerts/withdrawal_old'), 'no alert was raised');
+  assert.equal(await get('adminAlerts/withdrawal_new'), undefined);
+  // It never touches the money.
+  assert.equal((await get('transactions/old')).status, 'processing');
+  assert.equal((await get('wallets/worker')).balanceKES, 0);
+
+  await asAdmin('adminSettleWithdrawal', { transactionId: 'old', outcome: 'not_paid', reason });
+  assert.equal((await get('adminAlerts/withdrawal_old')).status, 'resolved');
+  assert.equal((await get('wallets/worker')).balanceKES, 60);
 });
 
 test('broadcasts reach the right people and respect the marketing choice', async () => {

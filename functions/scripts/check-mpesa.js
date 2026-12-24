@@ -1,7 +1,7 @@
 'use strict';
 
-// Checks the M-Pesa settings in an environment file and asks Daraja whether it
-// accepts the consumer key and secret. Never prints a value or moves money.
+// Checks the M-Pesa settings in one or more environment files, and asks Daraja
+// whether it accepts the consumer key and secret. Never prints a value or moves money.
 
 const axios = require('axios');
 
@@ -19,13 +19,15 @@ const REQUIRED = [
 ];
 
 async function main() {
-  const file = process.argv[2];
-  if (!file) throw new Error('Usage: node check-mpesa.js <environment file>');
+  const files = process.argv.slice(2);
+  if (files.length === 0) {
+    throw new Error('Usage: node check-mpesa.js <settings file> <secrets file>');
+  }
   // Settings already in the shell would hide what the file contains.
   for (const key of Object.keys(process.env)) {
     if (key.startsWith('MPESA_')) delete process.env[key];
   }
-  process.loadEnvFile(file);
+  files.forEach((file) => process.loadEnvFile(file));
 
   const missing = REQUIRED.filter((key) => !process.env[key]);
   if (missing.length > 0) throw new Error(`Missing: ${missing.join(', ')}`);

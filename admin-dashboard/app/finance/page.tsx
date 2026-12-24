@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import Link from "next/link";
 import { collection, limit, orderBy, query, where } from "firebase/firestore";
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { db } from "@/lib/firebase";
@@ -20,7 +19,7 @@ const count = (rows: Row[], noun: string) => `${rows.length} ${noun}${rows.lengt
 const jobFee = (payment: Row) => (payment.amount || 0) - Math.min(payment.workerEarns || 0, payment.amount || 0);
 
 export default function FinancePage() {
-  const { refunds, withdrawals } = useQueues();
+  const { withdrawals } = useQueues();
   const [days, setDays] = useState<"7" | "30" | "90" | "365">("30");
   const since = useMemo(() => new Date(Date.now() - (Number(days) - 1) * DAY_MS), [days]);
   const held = useRows("finance:held", () =>
@@ -32,18 +31,17 @@ export default function FinancePage() {
   );
 
   const jobsHeld = sum(real(held.rows), (row) => row.amount);
-  const refundsDue = sum(real(refunds.rows), (row) => row.amount);
   const inWallets = sum(wallets.rows, (row) => row.balanceKES);
   const leaving = sum(real(withdrawals.rows), (row) => row.amount);
-  const owedLoading = held.loading || wallets.loading || refunds.loading || withdrawals.loading;
-  const owedError = held.error || wallets.error || refunds.error || withdrawals.error;
+  const owedLoading = held.loading || wallets.loading || withdrawals.loading;
+  const owedError = held.error || wallets.error || withdrawals.error;
 
   const rows = real(period.rows);
   const jobPayments = rows.filter((row) => row.type === "job_payment");
   const released = jobPayments.filter((row) => row.status === "released");
   const boosts = rows.filter((row) => row.type === "boost" && row.status === "completed");
   const paidIn = jobPayments.filter((row) =>
-    ["escrowed", "frozen", "released", "refund_due", "refunded"].includes(row.status)
+    ["escrowed", "frozen", "released", "refunded"].includes(row.status)
   );
   const refunded = rows.filter((row) => row.status === "refunded");
   const paidOut = rows.filter((row) => row.type === "withdrawal" && row.status === "completed");
@@ -88,29 +86,18 @@ export default function FinancePage() {
 
       {owedError && <ErrorNote>{owedError}</ErrorNote>}
       <Card
-        title={`Other people's money Kazi holds: ${showOwed(jobsHeld + refundsDue + inWallets + leaving)}`}
+        title={`Other people's money Kazi holds: ${showOwed(jobsHeld + inWallets + leaving)}`}
         description="Your M-Pesa balance should be at least this much. If it is lower, find out why before paying anyone."
       >
         <Facts
           items={[
             ["Held for jobs", showOwed(jobsHeld)],
-            [
-              "Refunds to send",
-              <span key="r">
-                {showOwed(refundsDue)}{" "}
-                {refunds.rows.length > 0 && (
-                  <Link className="text-emerald-800 hover:underline" href="/payments">
-                    Send them
-                  </Link>
-                )}
-              </span>,
-            ],
-            ["In worker wallets", showOwed(inWallets)],
+            ["In wallets", showOwed(inWallets)],
             ["Withdrawals being sent", showOwed(leaving)],
           ]}
         />
         <p className="mt-4 text-sm text-slate-600">
-          Wallets include anything earned while testing in demo mode, because a balance does not record where it came
+          Wallets hold what workers earned and what employers were refunded. They include anything added while testing in demo mode, because a balance does not record where it came
           from. Clear test wallets before launch.
         </p>
       </Card>
@@ -138,8 +125,8 @@ export default function FinancePage() {
       <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
         <Stat label="Kazi's income" value={show(fees + boostIncome)} note={`Job fees ${show(fees)}, boosts ${show(boostIncome)}`} />
         <Stat label="Employers paid for jobs" value={show(sum(paidIn, (row) => row.amount))} note={count(paidIn, "payment")} />
-        <Stat label="Workers withdrew" value={show(sum(paidOut, (row) => row.amount))} note={count(paidOut, "withdrawal")} />
-        <Stat label="Refunded" value={show(sum(refunded, (row) => row.refundedAmount))} note={count(refunded, "refund")} />
+        <Stat label="Withdrawn to M-Pesa" value={show(sum(paidOut, (row) => row.amount))} note={count(paidOut, "withdrawal")} />
+        <Stat label="Refunded to wallets" value={show(sum(refunded, (row) => row.refundedAmount))} note={count(refunded, "refund")} />
         <Stat
           label="Average job payment"
           value={paidIn.length ? show(Math.round(sum(paidIn, (row) => row.amount) / paidIn.length)) : "—"}

@@ -302,12 +302,14 @@ class _BoostScreenState extends ConsumerState<BoostScreen> {
       );
 
       Navigator.pop(context, true);
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
 
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('The job could not be boosted. Please try again.'),
+        SnackBar(
+          content: Text(
+            error.toString().replaceFirst('Bad state: ', ''),
+          ),
         ),
       );
     } finally {

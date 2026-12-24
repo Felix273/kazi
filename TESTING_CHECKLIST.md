@@ -9,12 +9,14 @@ You need two Android phones (one employer, one worker), two Kazi accounts, and a
 - [ ] Create new M-Pesa keys in the Daraja portal and delete the old app there. The old keys were public in this repository and stay in its Git history.
 - [ ] The Firebase project is on the Blaze plan (Cloud Functions need it).
 - [ ] Node.js 22 is installed (`node -v`), and `npm --prefix functions install` finishes without errors.
-- [ ] `functions/.env.kazi-e81ea` exists, copied from `functions/.env.example`, with your new keys and `MPESA_MOCK=true`. Git ignores this file, so the keys stay on your computer.
-- [ ] Safaricom accepts the keys: `node functions/scripts/check-mpesa.js functions/.env.kazi-e81ea`. It never prints them and moves no money.
+- [ ] `functions/.env.kazi-e81ea` exists, copied from `functions/.env.example`, with `MPESA_MOCK=true` and your email address in `SMTP_USER`. It must not contain any passwords or keys.
+- [ ] `functions/.secret.local` holds your new M-Pesa keys for testing on your computer, one `NAME=value` per line. Git ignores it. The names are in `functions/.env.example`.
+- [ ] Safaricom accepts the keys: `node functions/scripts/check-mpesa.js functions/.env.kazi-e81ea functions/.secret.local`. It never prints them and moves no money.
+- [ ] The same keys, and a Gmail app password as `SMTP_PASSWORD`, are in Google Secret Manager: run the five commands under "Configure Firebase Functions" in the README. Without the email password no sign-in codes are sent.
+- [ ] `git config core.hooksPath .githooks` has been run once, so keys cannot be committed by mistake.
 - [ ] `android/local.properties` has your `MAPS_API_KEY`.
 - [ ] Automated tests pass: `npm --prefix functions test`, `flutter test`, and `npm --prefix emulator-tests install` followed by `npm --prefix emulator-tests test` (needs Java 21).
 - [ ] Deploy: `firebase deploy --only functions,firestore,storage`. The first deploy can fail while Google sets up permissions. If so, wait a few minutes and run it again. If it asks to grant Storage a role for reading Firestore, answer yes: chat photos need it.
-- [ ] `functions/.env.kazi-e81ea` has your email settings (`SMTP_USER` and `SMTP_PASSWORD`, a Gmail app password). Without them no sign-in codes are sent.
 - [ ] Give your admin account access, then sign out and back in. This replaces any other custom claims on the account:
 
   ```bash
@@ -30,7 +32,7 @@ You need two Android phones (one employer, one worker), two Kazi accounts, and a
 
 - [ ] Two-step sign-in is switched on: follow "Two-step sign-in" in the README. Without it, nobody can open the back office. Use an account you do not use in the app.
 - [ ] Sign in to the back office and set up your phone. Sign out and in again: it asks for the code.
-- [ ] Install a **release** build of this version on both phones: `flutter run --release`. Debug builds look for a test server on the phone itself and cannot reach your Firebase project.
+- [ ] Install a **release** build of this version on both phones: `flutter run --release`. Debug builds show a strip naming the project they use; release builds do not.
 
 ## Part 2: Full job in demo mode (no real money)
 
@@ -57,6 +59,10 @@ You need two Android phones (one employer, one worker), two Kazi accounts, and a
 | 2.17 | Worker: change the notification settings, leave the page and come back | The changes are kept |
 | 2.18 | Worker: submit an ID. Admin: approve it in the dashboard | The worker's profile shows "Verified" |
 | 2.19 | Admin: open the back office's Payments and Neighbourhoods pages | The payment is there, marked "Demo". Finance leaves demo payments out, except in the wallet total |
+| 2.20 | New job with two applicants: hire one, then that worker taps "Withdraw" on My applications | The job is open again, the other applicant is back to "Pending", and the employer's wallet shows KES 110 |
+| 2.21 | Employer: hire the other applicant, then tap "Cancel job" | The job is cancelled, the wallet shows KES 220 and the worker is notified |
+| 2.22 | Employer: try to delete the account | Refused, because there is money in the wallet |
+| 2.23 | Employer: withdraw everything, then delete the account | Deleted. Signing in again no longer works |
 
 ## Part 3: M-Pesa sandbox
 
@@ -84,12 +90,13 @@ curl -i -X POST https://africa-south1-kazi-e81ea.cloudfunctions.net/mpesaCallbac
 | 3.7 | Withdraw KES 50 to the portal's test number | The withdrawal goes from `processing` to `completed` |
 | 3.8 | Withdraw more than the balance | Refused, balance unchanged |
 | 3.9 | Buy a Basic boost (KES 50) | The job is boosted only after payment |
+| 3.10 | New job: hire, pay, then cancel it before check-in | The employer's wallet goes up by exactly KES 110, once, and can be withdrawn |
 
 ## Part 4: Disputes and admin
 
-- [ ] 4.1 File a dispute on a hired job. The payment becomes `frozen`, and the worker cannot be paid by checking out.
+- [ ] 4.1 Tap "Report a problem" on a hired job and file a dispute. The payment becomes `frozen`, and the worker cannot be paid by checking out.
 - [ ] 4.2 In the back office, open the dispute and decide "Pay the worker". The worker is paid once and both people see the explanation.
-- [ ] 4.3 Dispute another job and decide "Refund the employer". The refund appears under Payments. Send it in the M-Pesa portal, then record the receipt.
+- [ ] 4.3 Dispute another job and decide "Refund the employer". The full amount is in the employer's Kazi wallet straight away.
 - [ ] 4.4 Submit an identity document as a worker. Reject it with a reason, submit again, then approve it.
 - [ ] 4.5 Sign in to the back office with a normal account: it shows "No back office access" and no data.
 - [ ] 4.6 Add a second person on the Team page. They must set up their phone before they see any data. Reset their two-step sign-in: they are signed out and must set it up again.
@@ -110,11 +117,11 @@ curl -i -X POST https://africa-south1-kazi-e81ea.cloudfunctions.net/mpesaCallbac
 
 - [ ] Every step above passes.
 - [ ] Delete all test data in Firestore, **especially `wallets`**. Demo and sandbox balances could otherwise be withdrawn as real money.
-- [ ] Set `MPESA_MOCK=false`, `MPESA_ENV=production` and your production Daraja keys, then deploy the functions.
+- [ ] Set `MPESA_MOCK=false`, `MPESA_ENV=production` and your production shortcodes, store the production keys in Secret Manager, then deploy the functions.
 - [ ] Repeat 3.0 to 3.3, 3.6 and 3.7 with real money, using KES 100.
 - [ ] Compare the receipts in Firestore with your M-Pesa statement.
 - [ ] Create a release signing key. The release build still uses debug signing.
 - [ ] Restrict the Google Maps key to the Kazi app.
 - [ ] The privacy policy covers phone numbers, identity documents and exact job locations.
-- [ ] Decide who opens the back office Overview every day. Refunds, payment reviews and stuck withdrawals all wait there for a person.
+- [ ] Decide who opens the back office Overview every day. Disputes, payment reviews and stuck withdrawals all wait there for a person.
 - [ ] Everyone on the back office Team page belongs there, shows two-step sign-in "On", and has a strong password used nowhere else. At least two people are on it.

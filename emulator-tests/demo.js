@@ -168,12 +168,23 @@ await env.withSecurityRulesDisabled(async (context) => {
       phone: '254700000014',
       mpesaReceiptNumber: `HELD${id.toUpperCase()}00`,
       createdAt: ago(2 * DAY),
-      ...(paymentStatus === 'refund_due' ? { refundRequestedAt: ago(5 * HOUR) } : {}),
+      ...(paymentStatus === 'refunded' ? { refundedAmount: 2200 } : {}),
     });
     await set(`jobLocations/${id}`, { location: new GeoPoint(-1.2921, 36.7856) });
   };
   await held('held', 'Paint a living room', 'escrowed');
-  await held('refund', 'Paint a fence', 'refund_due', { status: 'cancelled' });
+  await held('refund', 'Paint a fence', 'refunded', { status: 'cancelled', refundedAmountKES: 2200 });
+  await set('applications/refund_w1', { jobId: 'refund', workerId: 'w1', employerId: 'e1', status: 'cancelled' });
+  await set('wallets/e1', { balanceKES: 2200 });
+  await set('transactions/refund_refund-pay', {
+    type: 'refund',
+    status: 'completed',
+    userId: 'e1',
+    jobId: 'refund',
+    amount: 2200,
+    description: 'Refund for Paint a fence',
+    createdAt: ago(5 * HOUR),
+  });
   await held('dispute', 'Paint a kitchen', 'frozen', { workStatus: 'in_progress' });
   await set('disputes/dispute_e1', {
     jobId: 'dispute',
@@ -226,6 +237,7 @@ await env.withSecurityRulesDisabled(async (context) => {
     userId: 'e2',
     jobId: 'job3',
     amount: 200,
+    receivedAmount: 20,
     phone: '254700000015',
     mpesaReceiptNumber: 'SAMPLEODD1',
     createdAt: ago(9 * HOUR),

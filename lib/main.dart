@@ -3,15 +3,19 @@ import 'dart:ui' as ui;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import 'config/firebase_env.dart';
+import 'constants/app_constants.dart';
 import 'providers/theme_provider.dart';
 import 'screens/auth/complete_google_profile_screen.dart';
 import 'screens/auth/complete_phone_profile_screen.dart';
@@ -46,6 +50,15 @@ import 'services/notification_service.dart';
 import 'services/pricing_calculator_service.dart';
 import 'utils/app_strings.dart';
 import 'utils/app_theme.dart';
+import 'widgets/backend_banner.dart';
+
+/// Only debug builds can use the local emulators, and only when asked to.
+const _useEmulators =
+    kDebugMode && bool.fromEnvironment('KAZI_USE_FIREBASE_EMULATORS');
+const _emulatorHost = String.fromEnvironment(
+  'KAZI_EMULATOR_HOST',
+  defaultValue: '127.0.0.1',
+);
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -55,13 +68,31 @@ Future<void> main() async {
   ]);
 
   try {
-    await Firebase.initializeApp();
+    await initializeFirebase();
     FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
 
-    if (kDebugMode) {
+    if (_useEmulators) {
+      await FirebaseAuth.instance.useAuthEmulator(
+        _emulatorHost,
+        9099,
+        automaticHostMapping: false,
+      );
       FirebaseFunctions.instanceFor(region: 'africa-south1')
-          .useFunctionsEmulator('127.0.0.1', 5002);
-      FirebaseFirestore.instance.useFirestoreEmulator('127.0.0.1', 8181);
+          .useFunctionsEmulator(
+            _emulatorHost,
+            5002,
+            automaticHostMapping: false,
+          );
+      FirebaseFirestore.instance.useFirestoreEmulator(
+        _emulatorHost,
+        8181,
+        automaticHostMapping: false,
+      );
+      await FirebaseStorage.instance.useStorageEmulator(
+        _emulatorHost,
+        9199,
+        automaticHostMapping: false,
+      );
     }
     // Not awaited, so a slow connection does not hold up the first screen.
     unawaited(
@@ -196,6 +227,11 @@ final GoRouter appRouter = GoRouter(
       builder: (context, state) => const PostJobScreen(),
     ),
     GoRoute(
+      path: '/employer/wallet',
+      builder: (context, state) =>
+          const WalletScreen(role: AppConstants.roleEmployer),
+    ),
+    GoRoute(
       path: '/employer/job/:jobId',
       builder: (context, state) =>
           EmployerJobDetailScreen(jobId: state.pathParameters['jobId'] ?? ''),
@@ -323,6 +359,13 @@ class KaziApp extends ConsumerWidget {
         ThemeModeOption.dark => ThemeMode.dark,
       },
       routerConfig: appRouter,
+      builder: (context, child) => BackendBanner(
+        projectId: Firebase.apps.isEmpty
+            ? 'not connected'
+            : Firebase.app().options.projectId,
+        usingEmulator: _useEmulators,
+        child: child ?? const SizedBox.shrink(),
+      ),
     );
   }
 }

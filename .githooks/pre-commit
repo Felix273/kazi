@@ -1,0 +1,48 @@
+#!/bin/sh
+# Blocks env/secret files and service-account keys, then runs gitleaks when it is installed.
+# Enable once per clone:  git config core.hooksPath .githooks
+# Install gitleaks (optional, recommended): https://github.com/gitleaks/gitleaks#installing
+
+fail=0
+files=$(git diff --cached --name-only --diff-filter=ACMR)
+
+for f in $files; do
+  base=${f##*/}
+  case "$base" in
+    .env.example|.env.*.example) ;;
+    .env|.env.*|.secret.*)
+      echo "BLOCKED: $f is an environment/secret file (only .env*.example templates can be committed)." >&2
+      fail=1
+      ;;
+    *.pem|*.p12|*.pfx)
+      echo "BLOCKED: $f is a private key or certificate bundle." >&2
+      fail=1
+      ;;
+    *.json)
+      if git show ":$f" 2>/dev/null | grep -q '"private_key"'; then
+        echo "BLOCKED: $f looks like a service-account key (it has a private_key field)." >&2
+        fail=1
+      fi
+      ;;
+  esac
+done
+
+if [ "$fail" -ne 0 ]; then
+  echo "Commit rejected. Unstage the files above (git restore --staged <file>) and keep real values out of the repo." >&2
+  exit 1
+fi
+
+if command -v gitleaks >/dev/null 2>&1; then
+  if gitleaks git --help >/dev/null 2>&1; then
+    gitleaks git --pre-commit --staged --redact --no-banner
+  else
+    gitleaks protect --staged --redact --no-banner
+  fi
+  if [ "$?" -ne 0 ]; then
+    echo "Secret scan (gitleaks) reported findings or failed. Commit blocked; values are redacted above." >&2
+    exit 1
+  fi
+else
+  echo "gitleaks not installed: secret scan skipped." >&2
+fi
+exit 0

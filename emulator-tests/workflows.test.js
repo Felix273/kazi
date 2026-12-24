@@ -490,7 +490,7 @@ test('a job can be boosted', async () => {
   assert.equal((await read(employer, 'jobs/job4')).isBoosted, true);
 });
 
-test('signing out removes the push token and a profile can be deleted', async () => {
+test('signing out removes the push token, and only the server deletes profiles', async () => {
   const saveToken = (token) =>
     setDoc(
       doc(worker, 'users/worker'),
@@ -500,5 +500,5 @@ test('signing out removes the push token and a profile can be deleted', async ()
   await assertSucceeds(saveToken('token'));
   await assertSucceeds(saveToken(deleteField()));
   assert.equal((await read(worker, 'users/worker')).fcmToken, undefined);
-  await assertSucceeds(deleteDoc(doc(otherWorker, 'users/worker2')));
+  await assertFails(deleteDoc(doc(otherWorker, 'users/worker2')));
 });

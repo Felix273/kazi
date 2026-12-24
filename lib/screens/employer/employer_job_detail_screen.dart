@@ -5,10 +5,12 @@ import 'package:intl/intl.dart';
 
 import '../../models/job_model.dart';
 import '../../services/chat_service.dart';
+import '../../services/job_exit_service.dart';
 import '../../services/job_location_service.dart';
 import '../../services/job_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/widget_builder.dart';
+import '../../widgets/job_exit_actions.dart';
 import 'job_pin_screen.dart';
 
 class EmployerJobDetailScreen extends StatelessWidget {
@@ -286,9 +288,44 @@ class EmployerJobDetailScreen extends StatelessWidget {
                       AppSpacing.lg,
                       0,
                     ),
-                    child: _HiredWorkerCard(
-                      workerName: job.hiredWorkerName ?? 'Hired worker',
-                      onOpenChat: () => _openChat(context, job),
+                    child: Column(
+                      children: [
+                        _HiredWorkerCard(
+                          workerName: job.hiredWorkerName ?? 'Hired worker',
+                          onOpenChat: () => _openChat(context, job),
+                        ),
+                        const SizedBox(height: AppSpacing.md),
+                        HiredJobExitButton(
+                          role: JobExitRole.employer,
+                          jobStatus: job.status,
+                          workStatus: job.workStatus,
+                          disputeStatus: job.disputeStatus,
+                          paymentStatus: job.paymentStatus,
+                          onConfirmed: () =>
+                              JobExitService.cancelHiredJob(job.id),
+                        ),
+                        if (job.disputeStatus != 'open')
+                          ReportProblemButton(
+                            jobId: job.id,
+                            applicationId: '${job.id}_${job.hiredWorkerId}',
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              if (job.status == 'cancelled' && job.paymentStatus == 'refunded')
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      AppSpacing.lg,
+                      AppSpacing.md,
+                      AppSpacing.lg,
+                      0,
+                    ),
+                    child: JobRefundNote(
+                      jobStatus: job.status,
+                      paymentStatus: job.paymentStatus,
+                      refundedAmountKES: job.refundedAmountKES,
                     ),
                   ),
                 ),

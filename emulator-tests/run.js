@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const script =
   process.argv[2] === 'demo'
     ? 'node emulator-tests/demo.js'
-    : 'node --test --test-concurrency=1 --test-reporter=spec emulator-tests/workflows.test.js emulator-tests/backoffice.test.js';
+    : 'node --test --test-concurrency=1 --test-reporter=spec emulator-tests/workflows.test.js emulator-tests/backoffice.test.js emulator-tests/exits.test.js';
 
 const { status } = spawnSync(
   process.execPath,

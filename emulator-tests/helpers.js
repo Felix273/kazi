@@ -33,6 +33,16 @@ export async function call(name, uid, data, claims = {}) {
   return body.result;
 }
 
+/** Runs a scheduled function now. */
+export async function runSchedule(name) {
+  const response = await fetch(`http://127.0.0.1:5002/functions/projects/${PROJECT}/triggers/europe-west1-${name}-0`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+  assert.ok(response.ok, await response.text());
+}
+
 /** Waits for a background function, up to 20 seconds. */
 export async function eventually(check, message) {
   for (let attempt = 0; attempt < 80; attempt++) {

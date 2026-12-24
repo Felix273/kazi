@@ -87,7 +87,7 @@ const STATUS: Record<string, [keyof typeof TONES, string?]> = {
   frozen: ["amber", "Frozen by dispute"],
   released: ["green", "Paid to worker"],
   needs_review: ["red"],
-  refund_due: ["red"],
+  withdrawn: ["grey", "Worker withdrew"],
   refunded: ["grey"],
   closed: ["grey", "No refund needed"],
   failed: ["grey"],

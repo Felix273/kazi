@@ -53,7 +53,7 @@ function JobDetail() {
             title="Cancel this job?"
             description={
               isHired
-                ? `The worker is not paid, and a refund of ${kes(job.employerPaysKES)} is added to the refund queue for you to send.`
+                ? `The worker is not paid, and ${kes(job.employerPaysKES)} goes back to the employer's Kazi wallet straight away.`
                 : "It disappears from the app and applicants are declined."
             }
             confirm="Cancel job"

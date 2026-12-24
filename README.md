@@ -28,7 +28,8 @@ Kazi is a Flutter and Firebase marketplace that connects nearby employers with j
 - Mock payment mode for local development
 - GPS-validated work check-in and check-out
 - Server-authoritative completion and worker-wallet credit
-- M-Pesa B2C withdrawal requests and callback handling
+- Refunds to the employer's Kazi wallet when a job is cancelled, the worker withdraws before check-in, or a dispute is decided that way
+- M-Pesa B2C withdrawals for workers and employers, with an alert to staff when Safaricom does not answer
 - Job boosts with Basic, Standard, and Premium tiers
 - Idempotent callback processing to reduce duplicate credits or repeated hiring
 
@@ -106,6 +107,20 @@ Run the app. The support WhatsApp number is supplied as digits without `+`:
 flutter run --dart-define=SUPPORT_WHATSAPP=2547XXXXXXXX
 ```
 
+This talks to the live project, and a red strip at the top of debug builds says so. To use a local backend with its own data instead, keep `scripts/run_emulators.sh` running in one terminal (needs Java 21) and start the app in another. The strip is then green:
+
+```bash
+flutter run --dart-define=KAZI_USE_FIREBASE_EMULATORS=true
+```
+
+For a separate test project in the cloud, see [`DEPLOY_STAGING.md`](DEPLOY_STAGING.md).
+
+Before your first commit, switch on the check that refuses to commit keys and environment files:
+
+```bash
+git config core.hooksPath .githooks
+```
+
 The Android Firebase configuration is registered for package `com.kazi.app`. Configure every additional platform before running it there. For iOS, for example, add the correct `GoogleService-Info.plist` or run your normal FlutterFire configuration workflow.
 
 ## Configure Firebase Functions
@@ -116,7 +131,7 @@ Install backend dependencies:
 npm --prefix functions install
 ```
 
-For local development, copy the environment template to the environment file used by your Firebase project:
+Copy the settings template to the file used by your Firebase project:
 
 ```bash
 cp functions/.env.example functions/.env.kazi-e81ea
@@ -124,18 +139,19 @@ cp functions/.env.example functions/.env.kazi-e81ea
 
 `MPESA_MOCK=true` completes supported payment flows without contacting Daraja. It must be disabled before production deployment. When it is not `true`, `mockHireApplicant` rejects every request.
 
-For real payments, populate all required variables in the environment file:
+Passwords and keys go in Google Secret Manager. Each command asks for the value without showing it. All five must exist before the first deploy, even in demo mode, so enter `unused` for any you do not have yet:
 
-- `MPESA_CONSUMER_KEY`
-- `MPESA_CONSUMER_SECRET`
-- `MPESA_SHORTCODE`
-- `MPESA_PASSKEY`
-- `MPESA_CALLBACK_URL`
-- `MPESA_B2C_SHORTCODE`
-- `MPESA_B2C_INITIATOR`
-- `MPESA_B2C_SECURITY_CREDENTIAL`
-- `MPESA_B2C_RESULT_URL`
-- `MPESA_B2C_TIMEOUT_URL`
+```bash
+firebase functions:secrets:set SMTP_PASSWORD
+firebase functions:secrets:set MPESA_CONSUMER_KEY
+firebase functions:secrets:set MPESA_CONSUMER_SECRET
+firebase functions:secrets:set MPESA_PASSKEY
+firebase functions:secrets:set MPESA_B2C_SECURITY_CREDENTIAL
+```
+
+- After changing one, deploy the functions again.
+- If one of these names is also in `functions/.env.<project>`, the deploy fails. Remove it there.
+- For the emulators, put `NAME=value` lines in `functions/.secret.local`, which Git ignores.
 
 The callback URLs must be publicly reachable HTTPS endpoints for the deployed Cloud Functions in region `africa-south1`. The functions add a one-time secret to each URL and reject callbacks without it, so set the plain URLs only.
 
@@ -164,14 +180,14 @@ GOOGLE_CLOUD_PROJECT=kazi-e81ea node scripts/remove-job-phones.js --apply
 For local backend development:
 
 ```bash
-firebase emulators:start --only firestore,functions
+scripts/run_emulators.sh
 ```
 
 ## Back office
 
-`admin-dashboard/` is the website the Kazi team uses to check IDs, settle disputes, refunds and withdrawals, suspend accounts, cancel jobs, message users, set category rates and see the finances.
+`admin-dashboard/` is the website the Kazi team uses to check IDs, settle disputes, payments and withdrawals, suspend accounts, cancel jobs, message users, set category rates and see the finances.
 
-- **It never sends money.** Refunds are a list. Send each one in the M-Pesa portal, then record its receipt.
+- **It never sends M-Pesa money.** Refunds are added to the person's Kazi wallet straight away, and they withdraw from there.
 - **Every change goes through a Cloud Function** that checks for the `admin: true` claim and records who did it and why in `adminAudit`. Nobody can edit that history from the app or the website.
 - **Everyone on the team can do everything.** Add and remove people on the Team page. The first admin is set up by hand, as described in `TESTING_CHECKLIST.md`.
 - **Sign-in takes a password and a code from an authenticator app.** The functions and the Firestore and Storage rules refuse admins without both, so it cannot be skipped.

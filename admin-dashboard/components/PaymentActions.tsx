@@ -17,25 +17,6 @@ export function PaymentActions({ payment }: { payment: Row }) {
   const { now } = useQueues();
   const data = { transactionId: payment.id };
 
-  if (payment.status === "refund_due") {
-    return (
-      <ActionButton
-        kind="primary"
-        label="Record refund"
-        title={`Record a refund of ${kes(payment.amount)}`}
-        description={
-          <>
-            Kazi does not send the money. First send <strong>{kes(payment.amount)}</strong> to{" "}
-            <strong>{payment.phone || "the employer"}</strong> in the M-Pesa portal, then enter the receipt.
-          </>
-        }
-        confirm="Record refund"
-        action="adminSettleRefund"
-        data={{ ...data, outcome: "refunded", amount: payment.amount }}
-        fields={[receiptField, { ...reasonField("Anything the next person should know."), label: "Note" }]}
-      />
-    );
-  }
   if (payment.status === "needs_review") {
     return (
       <ActionButton
@@ -52,18 +33,12 @@ export function PaymentActions({ payment }: { payment: Row }) {
             label: "What did you find?",
             type: "select",
             options: [
-              { value: "refunded", label: "Money arrived, and I sent it back" },
+              ...(payment.receivedAmount > 0
+                ? [{ value: "refunded", label: `${kes(payment.receivedAmount)} arrived: add it to their Kazi wallet` }]
+                : []),
               { value: "no_refund", label: "Nothing to refund" },
             ],
           },
-          {
-            name: "amount",
-            label: "Amount you sent back (KES)",
-            type: "number",
-            initial: String(payment.amount ?? ""),
-            when: (values) => values.outcome === "refunded",
-          },
-          { ...receiptField, when: (values) => values.outcome === "refunded" },
           { ...reasonField("What you checked."), label: "Note" },
         ]}
       />
@@ -79,7 +54,7 @@ export function PaymentActions({ payment }: { payment: Row }) {
         description={
           <>
             Safaricom never confirmed this. Look for a payment to <strong>{payment.phone}</strong> in the M-Pesa
-            portal before you choose. Returning money that was already sent pays the worker twice.
+            portal before you choose. Returning money that was already sent pays them twice.
           </>
         }
         confirm="Settle withdrawal"
@@ -91,7 +66,7 @@ export function PaymentActions({ payment }: { payment: Row }) {
             label: "What does the portal show?",
             type: "select",
             options: [
-              { value: "paid", label: "The worker was paid" },
+              { value: "paid", label: "They were paid" },
               { value: "not_paid", label: "Not paid: return it to their wallet" },
             ],
           },

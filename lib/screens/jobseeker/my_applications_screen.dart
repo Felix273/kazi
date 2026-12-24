@@ -7,10 +7,12 @@ import 'package:intl/intl.dart';
 
 import '../../models/rating_model.dart';
 import '../../services/chat_service.dart';
+import '../../services/job_exit_service.dart';
 import '../../services/job_location_service.dart';
 import '../../services/rating_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/widget_builder.dart';
+import '../../widgets/job_exit_actions.dart';
 
 final applicationsProvider =
     StreamProvider.autoDispose<List<Map<String, dynamic>>>((ref) {
@@ -47,7 +49,7 @@ class _MyApplicationsScreenState extends ConsumerState<MyApplicationsScreen> {
     'pending': ['pending', 'payment_pending'],
     'active': ['accepted', 'in_progress'],
     'completed': ['completed'],
-    'declined': ['declined', 'cancelled'],
+    'declined': ['declined', 'cancelled', 'withdrawn'],
   };
 
   Future<void> _refreshApplications() async {
@@ -221,6 +223,9 @@ class _MyApplicationsScreenState extends ConsumerState<MyApplicationsScreen> {
                     },
                     onChat: () => _openChat(application),
                     onCheckIn: () => _openCheckIn(application),
+                    onWithdraw: () => JobExitService.cancelHiredJob(
+                      application['jobId'] as String,
+                    ),
                     onReview: () => _showReviewDialog(application),
                   );
                 }, childCount: visibleApplications.length * 2 - 1),
@@ -666,6 +671,7 @@ class _ApplicationCard extends StatelessWidget {
     required this.onOpen,
     required this.onChat,
     required this.onCheckIn,
+    required this.onWithdraw,
     required this.onReview,
   });
 
@@ -673,6 +679,7 @@ class _ApplicationCard extends StatelessWidget {
   final VoidCallback onOpen;
   final VoidCallback onChat;
   final VoidCallback onCheckIn;
+  final Future<void> Function() onWithdraw;
   final VoidCallback onReview;
 
   @override
@@ -826,6 +833,21 @@ class _ApplicationCard extends StatelessWidget {
                     ),
                   ],
                 ),
+                if (active)
+                  ReportProblemButton(
+                    jobId: application['jobId'] as String,
+                    applicationId: application['id'] as String,
+                  ),
+                if (status == 'accepted') ...[
+                  WorkerWithdrawAction(
+                    jobStream: FirebaseFirestore.instance
+                        .collection('jobs')
+                        .doc(application['jobId'] as String)
+                        .snapshots()
+                        .map((document) => document.data()),
+                    onConfirmed: onWithdraw,
+                  ),
+                ],
               ],
             ],
           ),
@@ -1149,6 +1171,12 @@ _StatusVisual _statusVisual(String status) {
         label: 'Cancelled',
         color: AppTheme.error,
         icon: Icons.block_rounded,
+      );
+    case 'withdrawn':
+      return const _StatusVisual(
+        label: 'Withdrawn',
+        color: AppTheme.inkMuted,
+        icon: Icons.exit_to_app_rounded,
       );
     default:
       return const _StatusVisual(

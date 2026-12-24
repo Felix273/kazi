@@ -35,7 +35,6 @@ export default function SidebarNav() {
   useEffect(() => setOpen(false), [pathname]);
 
   const paymentsWaiting =
-    queues.refunds.rows.length +
     queues.reviews.rows.length +
     queues.withdrawals.rows.filter((row) => isStuck(row, queues.now)).length;
 

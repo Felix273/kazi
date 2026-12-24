@@ -959,13 +959,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       if (context.mounted) {
         context.go('/role');
       }
-    } catch (_) {
+    } catch (error) {
       if (!context.mounted) return;
 
+      final message = error is FirebaseAuthException ? error.message : null;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+        SnackBar(
           content: Text(
-            'The account could not be deleted. Sign in again and retry.',
+            message ?? 'The account could not be deleted. Please try again.',
           ),
         ),
       );

@@ -12,6 +12,7 @@ const {
   onDocumentUpdated,
 } = require('firebase-functions/v2/firestore');
 const { HttpsError, onCall, onRequest } = require('firebase-functions/v2/https');
+const { onSchedule } = require('firebase-functions/v2/scheduler');
 const nodemailer = require('nodemailer');
 
 admin.initializeApp();
@@ -20,6 +21,13 @@ const messaging = admin.messaging();
 
 // This region only supports 2nd generation functions.
 setGlobalOptions({ region: 'africa-south1' });
+
+// Kept in Google Secret Manager. Each function only gets the ones it uses, as
+// environment variables. Everything else comes from .env.<project>.
+const DARAJA_KEYS = ['MPESA_CONSUMER_KEY', 'MPESA_CONSUMER_SECRET'];
+const STK_SECRETS = { secrets: [...DARAJA_KEYS, 'MPESA_PASSKEY'] };
+const B2C_SECRETS = { secrets: [...DARAJA_KEYS, 'MPESA_B2C_SECURITY_CREDENTIAL'] };
+const EMAIL_SECRETS = { secrets: ['SMTP_PASSWORD'] };
 
 function requireAuth(auth) {
   if (!auth) {
@@ -242,7 +250,6 @@ const SETTLED_PAYMENT_STATUSES = [
   'frozen',
   'released',
   'needs_review',
-  'refund_due',
   'refunded',
   'closed',
 ];
@@ -253,12 +260,19 @@ function isDemoPayment(payment) {
   );
 }
 
-function flagPaymentForReview(transaction, paymentRef, payment, message, receipt) {
+// `receivedAmount` is what M-Pesa says arrived. Staff can return exactly that.
+function flagPaymentForReview(
+  transaction,
+  paymentRef,
+  payment,
+  { message, receipt, receivedAmount },
+) {
   transaction.set(
     paymentRef,
     {
       status: 'needs_review',
       reviewReason: message,
+      receivedAmount: receivedAmount > 0 ? receivedAmount : null,
       mpesaReceiptNumber: receipt || null,
       completedAt: FieldValue.serverTimestamp(),
     },
@@ -328,11 +342,41 @@ async function declineOtherApplications(jobId, selectedApplicationId) {
     if (document.id !== selectedApplicationId) {
       batch.update(document.ref, {
         status: 'declined',
+        // Not the employer's choice, so it is undone if the job opens again.
+        autoDeclined: true,
         declinedAt: FieldValue.serverTimestamp(),
       });
     }
   }
   await batch.commit();
+}
+
+async function restoreAutoDeclinedApplications(jobId, title) {
+  const snapshot = await db
+    .collection('applications')
+    .where('jobId', '==', jobId)
+    .where('status', '==', 'declined')
+    .where('autoDeclined', '==', true)
+    .get();
+  const batch = db.batch();
+  for (const application of snapshot.docs) {
+    batch.update(application.ref, {
+      status: 'pending',
+      autoDeclined: FieldValue.delete(),
+      declinedAt: FieldValue.delete(),
+    });
+  }
+  await batch.commit();
+  await Promise.all(
+    snapshot.docs.map((application) =>
+      sendNotificationToUser(
+        application.data().workerId,
+        'A job is open again',
+        `"${title || 'A job you applied for'}" is open again, and your application is back in.`,
+        { type: 'job_reopened', jobId },
+      ),
+    ),
+  );
 }
 
 async function finalizeHiring({ jobId, applicationId, transactionId, receipt }) {
@@ -366,8 +410,12 @@ async function finalizeHiring({ jobId, applicationId, transactionId, receipt }) 
         transaction,
         transactionRef,
         payment,
-        'Payment received, but the job was no longer available for hiring. Refund needed.',
-        receipt,
+        {
+          message:
+            'Payment received, but the job was no longer available for hiring. Refund needed.',
+          receipt,
+          receivedAmount: payment.amount,
+        },
       );
       return { alreadyFinalized: true };
     }
@@ -473,7 +521,7 @@ async function revertFailedHiring(transactionData, resultDescription) {
   });
 }
 
-exports.initiateSTKPush = onCall(async ({ data, auth }) => {
+exports.initiateSTKPush = onCall(STK_SECRETS, async ({ data, auth }) => {
   const employerId = requireAuth(auth);
   const { jobId, applicationId, workerId } = data || {};
   if (!jobId || !applicationId || !workerId) {
@@ -581,7 +629,7 @@ exports.initiateSTKPush = onCall(async ({ data, auth }) => {
 // Lets the employer's app settle a payment whose callback is late or lost.
 const UNCONFIRMED_PAYMENT_TTL_MS = 10 * 60 * 1000;
 
-exports.checkHirePayment = onCall(async ({ data, auth }) => {
+exports.checkHirePayment = onCall(STK_SECRETS, async ({ data, auth }) => {
   const employerId = requireAuth(auth);
   const transactionId = data?.transactionId;
   if (typeof transactionId !== 'string' || !/^[\w-]+$/.test(transactionId)) {
@@ -820,8 +868,11 @@ exports.mpesaCallback = onRequest(async (req, res) => {
           transaction,
           paymentRef,
           payment,
-          `M-Pesa reported KES ${valueOf('Amount')} but KES ${payment.amount} was expected.`,
-          receipt,
+          {
+            message: `M-Pesa reported KES ${valueOf('Amount')} but KES ${payment.amount} was expected.`,
+            receipt,
+            receivedAmount: Number(valueOf('Amount')),
+          },
         );
       });
     } else {
@@ -884,6 +935,12 @@ exports.recordCheckIn = onCall(async ({ data, auth }) => {
       throw new HttpsError(
         'permission-denied',
         'You are not the hired worker for this job.',
+      );
+    }
+    if (job.paymentStatus === 'frozen') {
+      throw new HttpsError(
+        'failed-precondition',
+        'This job has an open dispute. Wait for the Kazi team to decide.',
       );
     }
     if (job.workStatus === 'in_progress') {
@@ -950,7 +1007,8 @@ exports.recordCheckIn = onCall(async ({ data, auth }) => {
   return { status: 'in_progress' };
 });
 
-async function releaseJobPayment(jobId, actorId, { allowFrozen = false } = {}) {
+// `alsoWrite` saves more in the same transaction, but only if the worker is paid now.
+async function releaseJobPayment(jobId, actorId, { allowFrozen = false, alsoWrite } = {}) {
   const jobRef = db.collection('jobs').doc(jobId);
   const earningRef = db.collection('transactions').doc(`earning_${jobId}`);
   return db.runTransaction(async (transaction) => {
@@ -969,6 +1027,12 @@ async function releaseJobPayment(jobId, actorId, { allowFrozen = false } = {}) {
         transaction.update(jobRef, { paymentStatus: 'released' });
       }
       return { amount: Number(earningSnapshot.data().amount), alreadyReleased: true, job };
+    }
+    if (job.paymentStatus === 'frozen' && !allowFrozen) {
+      throw new HttpsError(
+        'failed-precondition',
+        'This job has an open dispute. Wait for the Kazi team to decide.',
+      );
     }
     if (job.paymentStatus !== 'escrowed' && !(allowFrozen && job.paymentStatus === 'frozen')) {
       throw new HttpsError(
@@ -1007,6 +1071,7 @@ async function releaseJobPayment(jobId, actorId, { allowFrozen = false } = {}) {
     const currentBalance = Number(walletSnapshot.data()?.balanceKES || 0);
     const totalEarned = Number(walletSnapshot.data()?.totalEarnedKES || 0);
 
+    alsoWrite?.(transaction);
     transaction.set(
       walletRef,
       {
@@ -1095,14 +1160,17 @@ exports.recordCheckOut = onCall(async ({ data, auth }) => {
     );
   }
 
-  await checkinRef.set({
-    jobId,
-    workerId,
-    type: 'check_out',
-    location: new GeoPoint(userLocation.latitude, userLocation.longitude),
-    timestamp: FieldValue.serverTimestamp(),
+  const released = await releaseJobPayment(jobId, workerId, {
+    alsoWrite: (transaction) =>
+      transaction.set(checkinRef, {
+        jobId,
+        workerId,
+        type: 'check_out',
+        location: new GeoPoint(userLocation.latitude, userLocation.longitude),
+        timestamp: FieldValue.serverTimestamp(),
+      }),
   });
-  const released = await releaseJobPayment(jobId, workerId);
+  if (released.alreadyReleased) return { status: 'completed', amount: released.amount };
   await sendNotificationToUser(
     job.employerId,
     'Job completed',
@@ -1145,14 +1213,16 @@ exports.processJobPayment = onCall(async ({ data, auth }) => {
   return { status: 'released', amount: result.amount };
 });
 
-exports.initiateB2CPayout = onCall(async ({ data, auth }) => {
+const MIN_WITHDRAWAL_KES = 50;
+
+exports.initiateB2CPayout = onCall(B2C_SECRETS, async ({ data, auth }) => {
   const workerId = requireAuth(auth);
   const amount = Math.round(Number(data?.amount || 0));
   const phone = normalizePhone(data?.phone);
-  if (amount < 50) {
+  if (amount < MIN_WITHDRAWAL_KES) {
     throw new HttpsError(
       'invalid-argument',
-      'Minimum withdrawal is KES 50.',
+      `Minimum withdrawal is KES ${MIN_WITHDRAWAL_KES}.`,
     );
   }
 
@@ -1304,8 +1374,15 @@ exports.initiateB2CPayout = onCall(async ({ data, auth }) => {
   }
 });
 
-// Closes a withdrawal. A failed one goes back to the worker's wallet.
+// Closes a withdrawal. A failed one goes back to the user's wallet.
 function settleWithdrawal(transaction, payoutRef, payout, success, fields) {
+  if (payout.stuckFlaggedAt) {
+    transaction.set(
+      withdrawalAlert(payoutRef.id),
+      { status: 'resolved', resolvedAt: FieldValue.serverTimestamp() },
+      { merge: true },
+    );
+  }
   transaction.update(payoutRef, {
     ...fields,
     status: success ? 'completed' : 'failed',
@@ -1356,6 +1433,40 @@ async function completeB2C(req, res, isTimeout) {
   });
   res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted' });
 }
+
+// Safaricom normally answers within minutes.
+const WITHDRAWAL_STUCK_MS = 30 * 60 * 1000;
+const withdrawalAlert = (id) => db.collection('adminAlerts').doc(`withdrawal_${id}`);
+
+// Only raises an alert. Returning the money here could pay it twice, so a person
+// checks the M-Pesa portal first.
+// Runs in Belgium because Google may not offer Cloud Scheduler in africa-south1.
+const STUCK_CHECK = { schedule: 'every 15 minutes', region: 'europe-west1' };
+exports.flagStuckWithdrawals = onSchedule(STUCK_CHECK, async () => {
+  const processing = await db
+    .collection('transactions')
+    .where('type', '==', 'withdrawal')
+    .where('status', '==', 'processing')
+    .get();
+  for (const { ref } of processing.docs) {
+    await db.runTransaction(async (transaction) => {
+      const payout = (await transaction.get(ref)).data();
+      const age = Date.now() - (payout?.createdAt?.toMillis?.() ?? Date.now());
+      if (payout?.status !== 'processing' || payout.stuckFlaggedAt || age < WITHDRAWAL_STUCK_MS) {
+        return;
+      }
+      transaction.update(ref, { stuckFlaggedAt: FieldValue.serverTimestamp() });
+      transaction.set(withdrawalAlert(ref.id), {
+        userId: payout.userId || null,
+        type: 'withdrawal_stuck',
+        message: `Safaricom has not confirmed a withdrawal of KES ${payout.amount}. Check it in the M-Pesa portal.`,
+        transactionId: ref.id,
+        status: 'open',
+        createdAt: FieldValue.serverTimestamp(),
+      });
+    });
+  }
+});
 
 exports.mpesaB2CResult = onRequest(async (req, res) => {
   await completeB2C(req, res, false);
@@ -1431,7 +1542,7 @@ async function finalizeBoost(payment, receipt) {
   }
 }
 
-exports.initiateBoostPayment = onCall(async ({ data, auth }) => {
+exports.initiateBoostPayment = onCall(STK_SECRETS, async ({ data, auth }) => {
   const employerId = requireAuth(auth);
   const { jobId, tier } = data || {};
   const config = BOOST_TIERS[tier];
@@ -1716,6 +1827,14 @@ exports.triggerRatingPrompt = onDocumentUpdated('jobs/{jobId}', async ({ data: c
   return null;
 });
 
+// Employers cancel an open job straight from the app, so tell applicants here.
+exports.closeCancelledJob = onDocumentUpdated('jobs/{jobId}', async ({ data: change, params }) => {
+  const after = change.after.data();
+  if (change.before.data().status === 'cancelled' || after.status !== 'cancelled') return null;
+  await declineOtherApplications(params.jobId, after.hiredApplicationId);
+  return null;
+});
+
 exports.fileDispute = onCall(async ({ data, auth }) => {
   const reporterId = requireAuth(auth);
   const {
@@ -1733,43 +1852,51 @@ exports.fileDispute = onCall(async ({ data, auth }) => {
     );
   }
 
-  const [jobSnapshot, applicationSnapshot] = await Promise.all([
-    db.collection('jobs').doc(jobId).get(),
-    db.collection('applications').doc(applicationId).get(),
-  ]);
-  if (!jobSnapshot.exists || !applicationSnapshot.exists) {
-    throw new HttpsError('not-found', 'Job or application not found.');
-  }
-  const job = jobSnapshot.data();
-  const application = applicationSnapshot.data();
-  if (application.jobId !== jobId) {
-    throw new HttpsError('invalid-argument', 'Application mismatch.');
-  }
-  const participants = [job.employerId, application.workerId];
-  if (!participants.includes(reporterId)) {
-    throw new HttpsError(
-      'permission-denied',
-      'Only job participants can file a dispute.',
-    );
-  }
-  const reportedId = reporterId === job.employerId
-    ? application.workerId
-    : job.employerId;
+  const jobRef = db.collection('jobs').doc(jobId);
   const disputeRef = db.collection('disputes').doc(`${jobId}_${reporterId}`);
-
-  await db.runTransaction(async (transaction) => {
-    const existing = await transaction.get(disputeRef);
+  const reportedId = await db.runTransaction(async (transaction) => {
+    const [jobSnapshot, applicationSnapshot, existing, payments] = await Promise.all([
+      transaction.get(jobRef),
+      transaction.get(db.collection('applications').doc(applicationId)),
+      transaction.get(disputeRef),
+      transaction.get(
+        db
+          .collection('transactions')
+          .where('jobId', '==', jobId)
+          .where('type', '==', 'job_payment')
+          .where('status', '==', 'escrowed'),
+      ),
+    ]);
+    if (!jobSnapshot.exists || !applicationSnapshot.exists) {
+      throw new HttpsError('not-found', 'Job or application not found.');
+    }
+    const job = jobSnapshot.data();
+    const application = applicationSnapshot.data();
+    if (application.jobId !== jobId) {
+      throw new HttpsError('invalid-argument', 'Application mismatch.');
+    }
+    // Someone who was not hired must not be able to freeze the payment.
+    if (
+      application.workerId !== job.hiredWorkerId ||
+      ![job.employerId, job.hiredWorkerId].includes(reporterId)
+    ) {
+      throw new HttpsError(
+        'permission-denied',
+        'Only the employer and the hired worker can file a dispute.',
+      );
+    }
     if (existing.exists && ['open', 'investigating'].includes(existing.data().status)) {
       throw new HttpsError(
         'already-exists',
         'You already have an open dispute for this job.',
       );
     }
+    const otherId = reporterId === job.employerId ? job.hiredWorkerId : job.employerId;
     transaction.set(disputeRef, {
       jobId,
       applicationId,
       reporterId,
-      reportedId,
+      reportedId: otherId,
       reason,
       reasonLabel: reasonLabel || reason,
       description: String(description || '').substring(0, 1000),
@@ -1779,35 +1906,16 @@ exports.fileDispute = onCall(async ({ data, auth }) => {
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
     });
-    if (job.paymentStatus === 'escrowed') {
-      transaction.update(jobSnapshot.ref, {
-        paymentStatus: 'frozen',
-        disputeStatus: 'open',
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-    } else {
-      transaction.update(jobSnapshot.ref, {
-        disputeStatus: 'open',
-        updatedAt: FieldValue.serverTimestamp(),
-      });
+    transaction.update(jobRef, {
+      ...(job.paymentStatus === 'escrowed' ? { paymentStatus: 'frozen' } : {}),
+      disputeStatus: 'open',
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    for (const payment of payments.docs) {
+      transaction.update(payment.ref, { status: 'frozen', disputeId: disputeRef.id });
     }
+    return otherId;
   });
-
-  if (job.paymentStatus === 'escrowed') {
-    const paymentSnapshot = await db
-      .collection('transactions')
-      .where('jobId', '==', jobId)
-      .where('type', '==', 'job_payment')
-      .where('status', '==', 'escrowed')
-      .limit(1)
-      .get();
-    if (!paymentSnapshot.empty) {
-      await paymentSnapshot.docs[0].ref.set(
-        { status: 'frozen', disputeId: disputeRef.id },
-        { merge: true },
-      );
-    }
-  }
 
   await Promise.all([
     sendNotificationToUser(
@@ -1829,9 +1937,44 @@ exports.fileDispute = onCall(async ({ data, auth }) => {
   return { disputeId: disputeRef.id, status: 'open' };
 });
 
-// Reads first, then returns a function that writes. The refund itself is sent by
-// hand, so this only moves the payment into the back office refund queue.
-async function prepareRefund(transaction, jobId) {
+// Refunds go to the payer's Kazi wallet, and they withdraw to M-Pesa from there.
+// Returns the amount added.
+function refundToWallet(transaction, paymentRef, payment, amount, description) {
+  // No money arrived for a demo payment, so outside demo mode there is none to return.
+  const credited = isDemoPayment(payment) && !isMockPayments() ? 0 : amount;
+  transaction.update(paymentRef, {
+    status: 'refunded',
+    refundedAmount: credited,
+    refundedAt: FieldValue.serverTimestamp(),
+  });
+  if (credited > 0) {
+    transaction.set(
+      db.collection('wallets').doc(payment.userId),
+      {
+        userId: payment.userId,
+        balanceKES: FieldValue.increment(credited),
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true },
+    );
+    transaction.set(db.collection('transactions').doc(`refund_${paymentRef.id}`), {
+      userId: payment.userId,
+      jobId: payment.jobId || null,
+      paymentId: paymentRef.id,
+      type: 'refund',
+      amount: credited,
+      description,
+      status: 'completed',
+      ...(isDemoPayment(payment) ? { isDemo: true } : {}),
+      createdAt: FieldValue.serverTimestamp(),
+    });
+  }
+  return credited;
+}
+
+// Reads first, then returns a function that refunds a job's held payment and
+// gives back the amount.
+async function prepareRefund(transaction, jobId, title) {
   const [earning, payments] = await Promise.all([
     transaction.get(db.collection('transactions').doc(`earning_${jobId}`)),
     transaction.get(
@@ -1852,16 +1995,96 @@ async function prepareRefund(transaction, jobId) {
   if (!payment) {
     throw new HttpsError('failed-precondition', 'There is no held payment to refund.');
   }
-  // No money moved in a demo hire, so there is nothing to send back.
-  const status = isDemoPayment(payment.data()) ? 'refunded' : 'refund_due';
-  return () => {
-    transaction.update(payment.ref, {
-      status,
-      refundRequestedAt: FieldValue.serverTimestamp(),
-    });
-    return status;
-  };
+  return () =>
+    refundToWallet(
+      transaction,
+      payment.ref,
+      payment.data(),
+      Number(payment.data().amount),
+      `Refund for ${title || 'job'}`,
+    );
 }
+
+// Before check-in, the employer can cancel a hired job and the worker can leave
+// it. Either way the employer gets the full amount back in their wallet.
+exports.cancelHiredJob = onCall(async ({ data, auth }) => {
+  const userId = requireAuth(auth);
+  const jobId = data?.jobId;
+  if (typeof jobId !== 'string' || !jobId || jobId.includes('/')) {
+    throw new HttpsError('invalid-argument', 'jobId is required.');
+  }
+  const jobRef = db.collection('jobs').doc(jobId);
+  const { job, isEmployer, refundedKES } = await db.runTransaction(async (transaction) => {
+    const current = (await transaction.get(jobRef)).data();
+    if (!current || ![current.employerId, current.hiredWorkerId].includes(userId)) {
+      throw new HttpsError('permission-denied', 'You are not part of this job.');
+    }
+    if (current.status !== 'hired') {
+      throw new HttpsError('failed-precondition', 'This job can no longer be cancelled.');
+    }
+    if (current.paymentStatus === 'frozen' || current.disputeStatus === 'open') {
+      throw new HttpsError(
+        'failed-precondition',
+        'This job has an open dispute. Wait for the Kazi team to decide.',
+      );
+    }
+    if (current.workStatus === 'in_progress') {
+      throw new HttpsError(
+        'failed-precondition',
+        'Work has already started. File a dispute if something is wrong.',
+      );
+    }
+    const byEmployer = current.employerId === userId;
+    const refund = await prepareRefund(transaction, jobId, current.title);
+    const amount = refund();
+    transaction.update(
+      jobRef,
+      byEmployer
+        ? {
+            status: 'cancelled',
+            paymentStatus: 'refunded',
+            refundedAmountKES: amount,
+            updatedAt: FieldValue.serverTimestamp(),
+          }
+        : {
+            status: 'open',
+            paymentStatus: 'not_started',
+            hiredWorkerId: FieldValue.delete(),
+            hiredWorkerName: FieldValue.delete(),
+            hiredApplicationId: FieldValue.delete(),
+            hiredAt: FieldValue.delete(),
+            disputeStatus: FieldValue.delete(),
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+    );
+    transaction.update(
+      db
+        .collection('applications')
+        .doc(current.hiredApplicationId || `${jobId}_${current.hiredWorkerId}`),
+      { status: byEmployer ? 'cancelled' : 'withdrawn' },
+    );
+    return { job: current, isEmployer: byEmployer, refundedKES: amount };
+  });
+
+  const title = job.title || 'your job';
+  if (isEmployer) {
+    await sendNotificationToUser(
+      job.hiredWorkerId,
+      'Job cancelled',
+      `The employer cancelled "${title}".`,
+      { type: 'job_cancelled', jobId },
+    );
+  } else {
+    await restoreAutoDeclinedApplications(jobId, job.title);
+    await sendNotificationToUser(
+      job.employerId,
+      'Your worker withdrew',
+      `"${title}" is open again. KES ${refundedKES.toFixed(0)} is back in your Kazi wallet.`,
+      { type: 'job_reopened', jobId },
+    );
+  }
+  return { status: isEmployer ? 'cancelled' : 'reopened', refundedKES };
+});
 
 const DISPUTE_OUTCOMES = ['pay_worker', 'refund_employer', 'continue_job'];
 
@@ -1900,8 +2123,9 @@ exports.resolveDispute = onCall(async ({ data, auth }) => {
     const jobChanges = { disputeStatus: 'resolved', updatedAt: FieldValue.serverTimestamp() };
 
     if (outcome === 'refund_employer') {
-      const refund = await prepareRefund(transaction, jobId);
-      jobChanges.paymentStatus = refund();
+      const refund = await prepareRefund(transaction, jobId, job.title);
+      jobChanges.refundedAmountKES = refund();
+      jobChanges.paymentStatus = 'refunded';
       jobChanges.status = 'cancelled';
       if (job.hiredApplicationId) {
         transaction.update(db.collection('applications').doc(job.hiredApplicationId), {
@@ -2021,7 +2245,7 @@ function renderOtpEmail({ name, code, minutes }) {
   };
 }
 
-exports.sendEmailOtp = onCall(async ({ data }) => {
+exports.sendEmailOtp = onCall(EMAIL_SECRETS, async ({ data }) => {
   const email = String(data?.email || '').trim().toLowerCase();
   const purpose = String(data?.purpose || 'login');
   const displayName = String(data?.name || '').trim();
@@ -2134,6 +2358,103 @@ exports.verifyEmailOtp = onCall(async ({ data }) => {
   return { verified: true, email };
 });
 
+// ===================== Account deletion =====================
+
+async function deleteInBatches(query) {
+  for (;;) {
+    const page = await query.limit(400).get();
+    if (page.docs.length === 0) return;
+    const batch = db.batch();
+    for (const document of page.docs) batch.delete(document.ref);
+    await batch.commit();
+  }
+}
+
+// Payment records stay, because they are financial records. Everything is safe to
+// repeat if a step fails, so the sign-in account goes last.
+exports.deleteAccount = onCall(async ({ auth }) => {
+  const userId = requireAuth(auth);
+  const jobs = db.collection('jobs');
+  const disputes = db.collection('disputes');
+  const userRef = db.collection('users').doc(userId);
+  const walletRef = db.collection('wallets').doc(userId);
+
+  const { openJobs, applications } = await db.runTransaction(async (transaction) => {
+    const active = ['payment_pending', 'hired'];
+    const undecided = ['open', 'investigating'];
+    const [user, wallet, employing, working, filed, against, payments, open, applied] =
+      await Promise.all([
+        transaction.get(userRef),
+        transaction.get(walletRef),
+        transaction.get(jobs.where('employerId', '==', userId).where('status', 'in', active)),
+        transaction.get(jobs.where('hiredWorkerId', '==', userId).where('status', '==', 'hired')),
+        transaction.get(disputes.where('reporterId', '==', userId).where('status', 'in', undecided)),
+        transaction.get(disputes.where('reportedId', '==', userId).where('status', 'in', undecided)),
+        transaction.get(
+          db
+            .collection('transactions')
+            .where('userId', '==', userId)
+            .where('status', 'in', ['processing', 'needs_review']),
+        ),
+        transaction.get(jobs.where('employerId', '==', userId).where('status', '==', 'open')),
+        transaction.get(
+          db
+            .collection('applications')
+            .where('workerId', '==', userId)
+            .where('status', 'in', ['pending', 'payment_pending']),
+        ),
+      ]);
+    const refuse = (message) => {
+      throw new HttpsError('failed-precondition', message);
+    };
+    if (user.data()?.isSuspended) {
+      refuse('This account is suspended. Contact Kazi support.');
+    }
+    if (
+      employing.docs.length + working.docs.length > 0 ||
+      applied.docs.some((application) => application.data().status === 'payment_pending')
+    ) {
+      refuse('You have an active job. Finish or cancel it first.');
+    }
+    if (filed.docs.length + against.docs.length > 0) {
+      refuse('You have an open dispute. Wait for the Kazi team to decide.');
+    }
+    if (payments.docs.length > 0) {
+      refuse('A payment of yours is still being processed. Try again later.');
+    }
+    // Less than this cannot be withdrawn, so it must not block the deletion.
+    if (Number(wallet.data()?.balanceKES || 0) >= MIN_WITHDRAWAL_KES) {
+      refuse('You still have money in your Kazi wallet. Withdraw it first.');
+    }
+    transaction.delete(userRef);
+    transaction.delete(walletRef);
+    transaction.delete(db.collection('identityVerifications').doc(userId));
+    return { openJobs: open.docs, applications: applied.docs };
+  });
+
+  const batch = db.batch();
+  for (const job of openJobs.slice(0, 200)) {
+    batch.update(job.ref, { status: 'cancelled', updatedAt: FieldValue.serverTimestamp() });
+  }
+  for (const application of applications.slice(0, 200)) {
+    batch.update(application.ref, { status: 'withdrawn' });
+  }
+  await batch.commit();
+  await deleteInBatches(db.collection('notifications').where('userId', '==', userId));
+  const bucket = admin.storage().bucket();
+  await Promise.all(
+    ['identity', 'profiles'].map((folder) =>
+      bucket.deleteFiles({ prefix: `${folder}/${userId}/` }),
+    ),
+  );
+  try {
+    await admin.auth().deleteUser(userId);
+  } catch (error) {
+    if (error.code !== 'auth/user-not-found') throw error;
+  }
+  return { status: 'deleted' };
+});
+
 // ===================== Back office =====================
 
 Object.assign(
@@ -2147,6 +2468,7 @@ Object.assign(
     declineOtherApplications,
     releaseJobPayment,
     prepareRefund,
+    refundToWallet,
     settleWithdrawal,
     refreshAverageRating,
   }),
